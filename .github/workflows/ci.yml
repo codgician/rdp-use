@@ -92,7 +92,7 @@ jobs:
           git diff --exit-code apps/viewer/src/generated
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo build -p rdp-worker
-      - run: cargo test --workspace
+      - run: cargo test --workspace --no-fail-fast
 
   viewer-e2e:
     name: Viewer end-to-end browser & WCAG AA audit

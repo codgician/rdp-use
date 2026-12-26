@@ -515,15 +515,17 @@ impl Run<'_> {
         self.dvc(DVC_CHANNEL_CONTROL, op, None).await
     }
 
+    async fn guest_info(&self) -> Result<Value, String> {
+        self.dvc(
+            DVC_CHANNEL_MAINTENANCE,
+            json!({ "type": "guest_info" }),
+            None,
+        )
+        .await
+    }
+
     async fn guest_is_windows(&self) -> Result<bool, String> {
-        let info = self
-            .dvc(
-                DVC_CHANNEL_MAINTENANCE,
-                json!({ "type": "guest_info" }),
-                None,
-            )
-            .await?;
-        Ok(info["os"].as_str() == Some("windows"))
+        Ok(self.guest_info().await?["os"] == "windows")
     }
 
     /// Whether the daemon keeps everything for this session, or metadata only.
@@ -908,13 +910,21 @@ async fn command_retained_readback(run: &mut Run<'_>) -> Result<(), String> {
 
 /// Runs `executable` on the guest and polls `command_read` until it exits with
 /// complete output (or the poll budget runs out); returns the last read.
+///
+/// Scenarios need a command to run, not a particular privilege, so this asks for
+/// the one the companion has: it refuses the other.
 async fn run_command(run: &Run<'_>, executable: &str, args: Vec<String>) -> Result<Value, String> {
+    let elevation = if run.guest_info().await?["elevation"] == "elevated" {
+        "elevated"
+    } else {
+        "limited"
+    };
     let started = run
         .control(json!({
             "type": "command_run",
             "executable": executable,
             "args": args,
-            "elevation": "limited",
+            "elevation": elevation,
             "waitMs": 5_000,
             "timeoutMs": 30_000,
         }))
