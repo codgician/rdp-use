@@ -643,8 +643,7 @@ impl ConPtyProcess {
 
         let mut si: StartupInfoExW = unsafe { std::mem::zeroed() };
         si.startup_info.cb = std::mem::size_of::<StartupInfoExW>() as Dword;
-        // With the handles left null, this keeps the shell on the ConPTY. Otherwise it
-        // takes over our own stdout whenever that is redirected.
+        // @compass conpty-redirected-parent-stdio
         si.startup_info.dw_flags = STARTF_USESTDHANDLES;
         si.lp_attribute_list = attr_ptr;
 
