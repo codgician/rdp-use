@@ -223,6 +223,38 @@ pub enum DvcOp {
     },
 }
 
+impl DvcOp {
+    /// The operation's wire `type`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Ping => "ping",
+            Self::GuestInfo => "guest_info",
+            Self::UpdateStatus => "update_status",
+            Self::UpdateActivate { .. } => "update_activate",
+            Self::WindowList { .. } => "window_list",
+            Self::WindowActivate { .. } => "window_activate",
+            Self::WindowState { .. } => "window_state",
+            Self::CommandRun { .. } => "command_run",
+            Self::CommandRead { .. } => "command_read",
+            Self::CommandStdin { .. } => "command_stdin",
+            Self::CommandCancel { .. } => "command_cancel",
+            Self::TerminalCreate { .. } => "terminal_create",
+            Self::TerminalList => "terminal_list",
+            Self::TerminalRead { .. } => "terminal_read",
+            Self::TerminalControl { .. } => "terminal_control",
+            Self::TerminalInput { .. } => "terminal_input",
+            Self::TerminalResize { .. } => "terminal_resize",
+            Self::TerminalClose { .. } => "terminal_close",
+            Self::FileRead { .. } => "file_read",
+            Self::FileList { .. } => "file_list",
+            Self::FileWrite { .. } => "file_write",
+            Self::TunnelOpen { .. } => "tunnel_open",
+            Self::TunnelData { .. } => "tunnel_data",
+            Self::TunnelClose { .. } => "tunnel_close",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DvcResponse {

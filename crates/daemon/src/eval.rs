@@ -157,7 +157,7 @@ impl Scenario {
         let (name, description) = match self {
             Self::ClipboardRoundtrip => (
                 "clipboard-roundtrip",
-                "Writes a synthetic marker to the guest clipboard, reads it back (and independently through Get-Clipboard on Windows guests), and verifies the marker never reaches trajectory metadata.",
+                "Writes a synthetic marker to the guest clipboard, reads it back (and independently through Get-Clipboard on Windows guests), and verifies the trajectory keeps the marker only in a full recording.",
             ),
             Self::FileRoundtrip => (
                 "file-roundtrip",
@@ -165,7 +165,7 @@ impl Scenario {
             ),
             Self::TerminalControlReadback => (
                 "terminal-control-readback",
-                "Creates an idempotent terminal, takes human control, writes a probe, reads it back, closes it, and confirms closure via terminal_list.",
+                "Creates an idempotent terminal, takes a fresh writer grant, confirms the agent cannot claim a person's grant, writes a probe, reads it back, closes it, and confirms closure via terminal_list.",
             ),
             Self::CommandRetainedReadback => (
                 "command-retained-readback",
@@ -173,7 +173,7 @@ impl Scenario {
             ),
             Self::DesktopObserveDelta => (
                 "desktop-observe-delta",
-                "Captures a baseline observation and a delta since it, verifies stable geometry and metadata-only desktop_observe trajectory events.",
+                "Captures a baseline observation and a delta since it, verifies stable geometry and that desktop_observe events carry a frame only in a full recording.",
             ),
         };
         ScenarioInfo { name, description }
@@ -252,6 +252,7 @@ async fn execute(
     let clock = Instant::now();
     let mut run = Run {
         client,
+        target,
         path,
         anchor: None,
         assertions: Vec::new(),
@@ -470,6 +471,7 @@ struct TrajectoryAnchor {
 
 struct Run<'a> {
     client: &'a DaemonClient,
+    target: &'a CanonicalTarget,
     /// `/sessions/<encoded target>`.
     path: String,
     /// Events after this anchor belong to this run; `None` when the trajectory
@@ -522,6 +524,20 @@ impl Run<'_> {
             )
             .await?;
         Ok(info["os"].as_str() == Some("windows"))
+    }
+
+    /// Whether the daemon keeps everything for this session, or metadata only.
+    async fn is_full_recording(&self) -> Result<bool, String> {
+        let body = self.client.get_json("/sessions").await?;
+        let session = body["sessions"]
+            .as_array()
+            .and_then(|sessions| {
+                sessions
+                    .iter()
+                    .find(|s| s["targetId"] == self.target.as_str())
+            })
+            .ok_or("the session is not listed")?;
+        Ok(session["recording"] == "full")
     }
 
     async fn trajectory(&self) -> Result<Vec<Value>, String> {
@@ -627,13 +643,17 @@ async fn clipboard_roundtrip(run: &mut Run<'_>) -> Result<(), String> {
         );
     }
 
+    let full = run.is_full_recording().await?;
     let events = run.events().await?;
     let raw = serde_json::to_string(&events).map_err(|e| e.to_string())?;
     run.check(
-        "clipboard_marker_omitted_from_trajectory",
+        "clipboard_marker_recorded_only_in_full",
         READBACK_TRAJECTORY,
-        !raw.contains(&marker),
-        format!("scanned {} trajectory events", events.len()),
+        raw.contains(&marker) == full,
+        format!(
+            "scanned {} trajectory events, full recording: {full}",
+            events.len()
+        ),
     );
     let recorded = |op: &str| events.iter().any(|e| e["op"] == op);
     run.check(
@@ -761,7 +781,7 @@ async fn terminal_control_readback(run: &mut Run<'_>) -> Result<(), String> {
     primary
 }
 
-/// Idempotent retry, human grant, and probe readback for an open terminal;
+/// Idempotent retry, writer grant, and probe readback for an open terminal;
 /// advances `epoch` with every writer grant so cleanup can close it.
 async fn terminal_steps(
     run: &mut Run<'_>,
@@ -785,23 +805,23 @@ async fn terminal_steps(
         ),
     );
 
-    let control = run
-        .control(
-            json!({ "type": "terminal_control", "terminalId": terminal_id, "holder": "human" }),
-        )
-        .await?;
+    let grant = |holder: &str| json!({ "type": "terminal_control", "terminalId": terminal_id, "holder": holder });
+    let control = run.control(grant("agent")).await?;
     *epoch = control["epoch"].as_u64().unwrap_or(*epoch);
+    let claimed = run.control(grant("human")).await;
     let listed = terminal_entries(run, terminal_id).await?;
     run.check(
-        "terminal_human_grant",
+        "terminal_agent_grant",
         READBACK_TERMINAL_LIST,
         *epoch == 2
+            && claimed.is_err()
             && listed
                 .first()
-                .is_some_and(|t| t["holder"] == "human" && t["epoch"] == 2),
+                .is_some_and(|t| t["holder"] == "agent" && t["epoch"] == 2),
         format!(
-            "control epoch {}, listed {}",
+            "control epoch {}, claim as a person refused: {}, listed {}",
             control["epoch"],
+            claimed.is_err(),
             listed.first().unwrap_or(&Value::Null)
         ),
     );
@@ -917,8 +937,6 @@ async fn run_command(run: &Run<'_>, executable: &str, args: Vec<String>) -> Resu
     Ok(read)
 }
 
-/// Payload statuses a metadata-only `desktop_observe` event may carry.
-const OBSERVE_METADATA_STATUSES: [&str; 3] = ["withheld", "unchanged", "metadata_only"];
 const OBSERVE_OUTCOMES: [&str; 3] = ["captured", "unchanged", "baseline_reset"];
 
 async fn desktop_observe_delta(run: &mut Run<'_>) -> Result<(), String> {
@@ -984,26 +1002,24 @@ async fn desktop_observe_delta(run: &mut Run<'_>) -> Result<(), String> {
         ),
     );
 
+    let full = run.is_full_recording().await?;
     let events = run.events().await?;
     let observed: Vec<&Value> = events
         .iter()
         .filter(|e| e["op"] == "desktop_observe")
         .collect();
-    let metadata_only = |e: &Value| {
-        e["payloadStatus"]
+    let recorded = |e: &Value| {
+        e["outcome"]
             .as_str()
-            .is_some_and(|s| OBSERVE_METADATA_STATUSES.contains(&s))
-            && e["outcome"]
-                .as_str()
-                .is_some_and(|o| OBSERVE_OUTCOMES.contains(&o))
-            && e.get("frameRef").is_none()
+            .is_some_and(|o| OBSERVE_OUTCOMES.contains(&o))
+            && e["frameRef"].is_string() == full
     };
     run.check(
-        "observe_events_metadata_only",
+        "observe_frames_recorded_only_in_full",
         READBACK_TRAJECTORY,
-        observed.len() >= 2 && observed.iter().all(|e| metadata_only(e)),
+        observed.len() >= 2 && observed.iter().all(|e| recorded(e)),
         format!(
-            "{} desktop_observe events, statuses {:?}",
+            "full recording: {full}, {} desktop_observe events, statuses {:?}",
             observed.len(),
             observed
                 .iter()

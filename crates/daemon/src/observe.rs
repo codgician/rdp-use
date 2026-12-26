@@ -27,6 +27,12 @@ pub(crate) struct Frame {
     pixels: Vec<u8>,
 }
 
+impl Frame {
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+}
+
 impl TryFrom<WorkerFrame> for Frame {
     type Error = WorkerError;
 
@@ -87,6 +93,7 @@ impl Observations {
         &mut self,
         caller: Caller,
         generation: u64,
+        human_takeover: bool,
         request: DesktopObserveRequest,
         frame: Frame,
         mode: ObservationMode,
@@ -169,6 +176,7 @@ impl Observations {
             height,
             unchanged,
             baseline_reset,
+            human_takeover,
             crop,
             png_base64,
         })

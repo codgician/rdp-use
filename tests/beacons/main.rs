@@ -3,24 +3,20 @@ use std::{
     ffi::OsString,
     fmt::Debug,
     fs,
-    io::{ErrorKind, Read, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
 
 use axum::{http::StatusCode, response::IntoResponse};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rdp_use_daemon::{
     Caller, DaemonConfig, DaemonCore, DaemonError, OpenSessionRequest, WorkerConfig,
 };
 use rdp_use_protocol::{
     BatchOutcome, CanonicalTarget, DesktopInputRequest, DesktopObserveRequest,
-    DesktopObserveResponse, InputAction, MouseButton, PortForwardSummary, Rect, SessionState,
-    dvc::{
-        DVC_CHANNEL_CONTROL, DVC_CHANNEL_TUNNEL, DvcErrorCode, DvcOp, DvcPayload, TerminalHolder,
-    },
+    DesktopObserveResponse, InputAction, MouseButton, RecordingDetail, Rect, SessionState,
+    dvc::{DVC_CHANNEL_CONTROL, DvcErrorCode, DvcOp, DvcPayload, TerminalHolder},
+    ipc::DirectRdpAuth,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -99,19 +95,25 @@ fn daemon_with_recovery(
     auto_reconnect: bool,
     recovery_backoffs: Vec<Duration>,
 ) -> DaemonCore {
+    DaemonCore::new(DaemonConfig {
+        auto_reconnect,
+        recovery_backoffs,
+        ..daemon_config(beacon, scratch, options)
+    })
+}
+
+fn daemon_config(beacon: &Beacon, scratch: &Scratch, options: Vec<OsString>) -> DaemonConfig {
     let mut args = vec!["--backend".into(), "mock".into()];
     args.extend(options);
-    DaemonCore::new(DaemonConfig {
+    DaemonConfig {
         worker: WorkerConfig {
             binary: worker_binary(beacon),
             args,
             bootstrap_drive_dir: None,
         },
-        trajectory_dir: Some(scratch.0.join("trajectory")),
-        auto_reconnect,
-        recovery_backoffs,
+        recording_dir: scratch.0.join("recordings"),
         ..DaemonConfig::default()
-    })
+    }
 }
 
 fn request(beacon: &Beacon, user: &str, force: bool) -> OpenSessionRequest {
@@ -167,12 +169,15 @@ fn click() -> InputAction {
 fn trajectory_bytes(beacon: &Beacon, scratch: &Scratch) -> Vec<u8> {
     let mut bytes = Vec::new();
     let entries = beacon.require(
-        fs::read_dir(scratch.0.join("trajectory")),
-        "list on-disk trajectory files",
+        fs::read_dir(scratch.0.join("recordings")),
+        "list on-disk recordings",
     );
     for entry in entries {
-        let entry = beacon.require(entry, "read trajectory directory entry");
-        bytes.extend(beacon.require(fs::read(entry.path()), "read raw trajectory JSONL"));
+        let events = beacon
+            .require(entry, "read recording directory entry")
+            .path()
+            .join("events.jsonl");
+        bytes.extend(beacon.require(fs::read(events), "read raw trajectory JSONL"));
     }
     bytes
 }
@@ -219,60 +224,6 @@ fn dvc(
     match response.payload {
         DvcPayload::Ok { result } => Ok(result),
         DvcPayload::Error { code, .. } => Err(code),
-    }
-}
-
-/// Accepts one relayed connection on a non-blocking guest listener, failing the beacon
-/// instead of hanging when no connection arrives within `timeout`.
-fn accept_with_timeout(
-    beacon: &Beacon,
-    listener: &TcpListener,
-    timeout: Duration,
-    step: &str,
-) -> TcpStream {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                beacon.require(
-                    stream.set_nonblocking(false),
-                    "make accepted guest stream blocking",
-                );
-                beacon.require(
-                    stream.set_read_timeout(Some(timeout)),
-                    "bound guest stream reads",
-                );
-                return stream;
-            }
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                beacon.check(Instant::now() < deadline, step);
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(error) => panic!(
-                "[BEACON FAILED: {} / {}] {step}: {error:?}",
-                beacon.0, beacon.1
-            ),
-        }
-    }
-}
-
-fn wait_for_recovery(
-    beacon: &Beacon,
-    core: &DaemonCore,
-    target: &CanonicalTarget,
-    after: u64,
-) -> u64 {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let current = beacon.require(core.session(target), "poll recovering session");
-        if current.state == SessionState::Connected && current.generation > after {
-            return current.generation;
-        }
-        beacon.check(
-            Instant::now() < deadline,
-            "session must recover to Connected on a new generation within deadline",
-        );
-        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -885,13 +836,12 @@ fn clipboard_roundtrip_disabled_channel_and_metadata_only_privacy() {
         "operator writes the clipboard during takeover",
     );
     beacon.check(operator.announced, "operator clipboard write is announced");
-    let observed = beacon.require(
-        core.clipboard_read(target, Caller::Agent),
-        "agent still observes the clipboard during takeover",
-    );
     beacon.check(
-        observed.text == OPERATOR_SECRET,
-        "takeover blocks agent mutation, not observation",
+        matches!(
+            core.clipboard_read(target, Caller::Agent),
+            Err(DaemonError::HumanTakeover)
+        ),
+        "the clipboard belongs to the person during a takeover",
     );
     beacon.require(
         core.set_takeover(target, Caller::LocalOperator, false),
@@ -915,10 +865,17 @@ fn clipboard_roundtrip_disabled_channel_and_metadata_only_privacy() {
         );
     }
     let events = trajectory_json(&beacon, &bytes);
-    let clipboard: Vec<_> = events
+    let (refused, clipboard): (Vec<_>, Vec<_>) = events
         .iter()
         .filter(|event| field(event, "op").is_some_and(|op| op.starts_with("clipboard_")))
-        .collect();
+        .partition(|event| field(event, "outcome") == Some("refused"));
+    beacon.check(
+        refused.len() == 2
+            && refused
+                .iter()
+                .all(|event| field(event, "caller") == Some("agent")),
+        "both clipboard actions refused during the takeover are recorded as the agent's",
+    );
     beacon.check(
         clipboard
             .iter()
@@ -931,7 +888,7 @@ fn clipboard_roundtrip_disabled_channel_and_metadata_only_privacy() {
         "every dispatched clipboard write is recorded once; rejected writes are not dispatched",
     );
     beacon.check(
-        clipboard.len() == 7
+        clipboard.len() == 6
             && clipboard.iter().all(|event| {
                 field(event, "payloadStatus") == Some("withheld")
                     && event.get("clipboardText").is_none()
@@ -992,6 +949,318 @@ fn clipboard_roundtrip_disabled_channel_and_metadata_only_privacy() {
             "disabled clipboard attempts are recorded as metadata with outcome `disabled`",
         );
     }
+}
+
+#[test]
+fn takeover_turns_away_only_the_agent_actions_that_collide() {
+    let beacon = Beacon("viewer-live-and-replay", "agent-operator-by-default");
+    let scratch = Scratch::new(&beacon);
+    let core = daemon(&beacon, &scratch, Vec::new());
+    let session = beacon.require(
+        core.open_session(request(&beacon, "alice", false)),
+        "open session",
+    );
+    let target = &session.target_id;
+    let observe = || {
+        beacon.require(
+            core.observe(
+                target,
+                session.generation,
+                Caller::Agent,
+                DesktopObserveRequest::default(),
+            ),
+            "agent observes the desktop",
+        )
+    };
+    let activate = || {
+        core.dvc_call(
+            target,
+            Caller::Agent,
+            DVC_CHANNEL_CONTROL.to_owned(),
+            DvcOp::WindowActivate {
+                window_ref: "0x1".to_owned(),
+            },
+            None,
+        )
+    };
+    beacon.check(
+        !observe().human_takeover,
+        "observations report that nobody has taken over",
+    );
+
+    beacon.require(
+        core.set_takeover(target, Caller::LocalOperator, true),
+        "a person takes over",
+    );
+    let observed = observe();
+    beacon.check(
+        observed.human_takeover,
+        "the agent keeps seeing the desktop, and sees that a person has taken over",
+    );
+    beacon.check(
+        matches!(
+            core.send_input(target, Caller::Agent, input(&observed, click())),
+            Err(DaemonError::HumanTakeover)
+        ),
+        "agent mouse and keyboard input is refused",
+    );
+    beacon.check(
+        matches!(activate(), Err(DaemonError::HumanTakeover)),
+        "the agent cannot move window focus",
+    );
+    beacon.check(
+        matches!(
+            core.close_session(target, Caller::Agent),
+            Err(DaemonError::HumanTakeover)
+        ),
+        "the agent cannot close the session under the person",
+    );
+    beacon.check(
+        matches!(
+            core.open_session_as(request(&beacon, "alice", true), Caller::Agent),
+            Err(DaemonError::HumanTakeover)
+        ),
+        "nor replace it with force",
+    );
+    beacon.check(
+        dvc(
+            &beacon,
+            &core,
+            target,
+            Caller::Agent,
+            DvcOp::TerminalCreate {
+                cols: 80,
+                rows: 24,
+                cwd: None,
+            },
+            None,
+        )
+        .is_ok(),
+        "the agent's own terminals keep working",
+    );
+    let own = observation(&beacon, &core, target, session.generation, None);
+    beacon.check(
+        core.send_input(target, Caller::LocalOperator, input(&own, click()))
+            .is_ok_and(|result| result.outcome == BatchOutcome::Completed),
+        "the person's input is delivered",
+    );
+
+    beacon.require(
+        core.set_takeover(target, Caller::LocalOperator, false),
+        "the person releases control",
+    );
+    beacon.check(
+        core.send_input(target, Caller::Agent, input(&observe(), click()))
+            .is_ok_and(|result| result.outcome == BatchOutcome::Completed),
+        "the agent's input is delivered again",
+    );
+    beacon.check(
+        !matches!(activate(), Err(DaemonError::HumanTakeover)),
+        "the agent may move window focus again",
+    );
+
+    let events = trajectory_json(&beacon, &trajectory_bytes(&beacon, &scratch));
+    let refused: Vec<_> = events
+        .iter()
+        .filter(|event| field(event, "outcome") == Some("refused"))
+        .map(|event| (field(event, "caller"), field(event, "op")))
+        .collect();
+    beacon.check(
+        refused
+            == [
+                (Some("agent"), Some("desktop_input")),
+                (Some("agent"), Some("window_activate")),
+                (Some("agent"), Some("connection_close")),
+                (Some("agent"), Some("connection_close")),
+            ],
+        "every refusal is recorded as the agent's",
+    );
+    let delivered: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            field(event, "op") == Some("desktop_input")
+                && field(event, "outcome") == Some("completed")
+        })
+        .map(|event| field(event, "caller"))
+        .collect();
+    beacon.check(
+        delivered == [Some("local-operator"), Some("agent")],
+        "the recording says who caused each input",
+    );
+}
+
+#[test]
+fn a_full_recording_survives_a_restart_without_credentials() {
+    const PASSWORD: &str = "RDP_SIGN_IN_PASSWORD_8c11";
+    const ENV_TOKEN: &str = "ENVIRONMENT_TOKEN_51fd";
+    const FILE_BODY: &str = "RklMRV9CT0RZXzc3YWI=";
+    const TYPED: &str = "typed for the recording";
+    const COPIED: &str = "copied for the recording";
+    let beacon = Beacon("trajectory-event-store", "configurable-recording-detail");
+    let scratch = Scratch::new(&beacon);
+    let start = || {
+        DaemonCore::new(DaemonConfig {
+            recording: RecordingDetail::Full,
+            ..daemon_config(&beacon, &scratch, Vec::new())
+        })
+    };
+
+    let core = start();
+    let mut open = request(&beacon, "alice", false);
+    open.direct_auth = Some(DirectRdpAuth {
+        username: "alice".to_owned(),
+        password: PASSWORD.to_owned(),
+        domain: None,
+    });
+    let session = beacon.require(core.open_session(open), "open a fully recorded session");
+    let target = &session.target_id;
+    beacon.check(
+        session.recording == RecordingDetail::Full,
+        "the session says that everything is recorded",
+    );
+    let observed = observation(&beacon, &core, target, session.generation, None);
+    let action = InputAction::Type {
+        text: TYPED.to_owned(),
+    };
+    beacon.require(
+        core.send_input(
+            target,
+            Caller::LocalOperator,
+            input(&observed, action.clone()),
+        ),
+        "type",
+    );
+    beacon.require(
+        core.clipboard_write(target, Caller::Agent, COPIED.to_owned()),
+        "copy",
+    );
+    let env = [("API_TOKEN".to_owned(), ENV_TOKEN.to_owned())];
+    let _ = dvc(
+        &beacon,
+        &core,
+        target,
+        Caller::Agent,
+        DvcOp::CommandRun {
+            executable: "rdp-use-no-such-command".to_owned(),
+            args: vec!["--recorded-argument".to_owned()],
+            cwd: None,
+            env: env.into(),
+            elevation: rdp_use_protocol::dvc::ElevationMode::Limited,
+            wait_ms: 50,
+            timeout_ms: 1_000,
+        },
+        None,
+    );
+    let _ = dvc(
+        &beacon,
+        &core,
+        target,
+        Caller::Agent,
+        DvcOp::FileWrite {
+            path: scratch.0.join("guest-file").to_string_lossy().into_owned(),
+            offset: 0,
+            data_base64: FILE_BODY.to_owned(),
+            total_size: 14,
+            expected_sha256: "0".repeat(64),
+            overwrite: false,
+        },
+        None,
+    );
+    drop(core);
+
+    let core = start();
+    beacon.check(
+        beacon
+            .require(core.sessions(), "list sessions after the restart")
+            .is_empty(),
+        "the restarted daemon has no session",
+    );
+    let recordings = beacon.require(core.recordings(), "list recordings after the restart");
+    beacon.check(
+        recordings.len() == 1
+            && recordings[0].target_id == *target
+            && recordings[0].user == "alice"
+            && recordings[0].detail == RecordingDetail::Full,
+        "the earlier recording is listed with its target, user, and detail",
+    );
+    let id = &recordings[0].recording_id;
+    let events = beacon.require(core.recording_events(id), "read the earlier recording");
+    let events: Vec<_> = events
+        .iter()
+        .map(|event| beacon.require(serde_json::to_value(event), "encode event"))
+        .collect();
+    let recorded = |op: &str| {
+        events
+            .iter()
+            .find(|event| {
+                field(event, "op") == Some(op) && field(event, "payloadStatus") == Some("retained")
+            })
+            .unwrap_or_else(|| panic!("[BEACON FAILED: {}] {op} kept no content", beacon.0))
+    };
+    let typed = recorded("desktop_input");
+    beacon.check(
+        typed["actions"] == serde_json::json!([action]),
+        "typed text is kept",
+    );
+    let frame_ref = field(typed, "frameRef").unwrap_or_default();
+    beacon.check(
+        field(recorded("desktop_observe"), "frameRef") == Some(frame_ref),
+        "an unchanged desktop is stored once and referenced twice",
+    );
+    let (recording, frame) = beacon.require(
+        frame_ref.split_once('/').ok_or("no separator"),
+        "split frameRef",
+    );
+    beacon.check(
+        beacon
+            .require(core.recording_frame(recording, frame), "read the frame")
+            .starts_with(b"\x89PNG"),
+        "the referenced screenshot is readable",
+    );
+    beacon.check(
+        field(recorded("clipboard_write"), "clipboardText") == Some(COPIED),
+        "clipboard text is kept",
+    );
+    let command = &recorded("command_run")["request"];
+    beacon.check(
+        command["args"] == serde_json::json!(["--recorded-argument"])
+            && command["env"] == serde_json::json!(["API_TOKEN"]),
+        "commands are kept with the names of their environment variables, not the values",
+    );
+    beacon.check(
+        recorded("file_write")["request"]
+            .get("dataBase64")
+            .is_none(),
+        "file contents are not kept",
+    );
+
+    let bytes = trajectory_bytes(&beacon, &scratch);
+    for secret in [PASSWORD, ENV_TOKEN, FILE_BODY] {
+        beacon.check(
+            !mentions(&bytes, secret),
+            "credentials, environment values, and file contents occur zero times",
+        );
+    }
+    for (id, frame) in [("..", frame), (recording, "../events"), ("missing", frame)] {
+        beacon.check(
+            matches!(
+                core.recording_frame(id, frame),
+                Err(DaemonError::RecordingNotFound)
+            ),
+            "an ID that names no recorded frame is reported, never followed",
+        );
+    }
+
+    // A daemon killed mid-write leaves an unfinished last line behind.
+    let log = scratch.0.join("recordings").join(id).join("events.jsonl");
+    let mut torn = beacon.require(fs::read(&log), "read the event log");
+    torn.extend_from_slice(b"{\"seq\":99,\"op\":\"desk");
+    beacon.require(fs::write(&log, torn), "tear the last line");
+    beacon.check(
+        core.recording_events(id)
+            .is_ok_and(|read| read.len() == events.len()),
+        "an unfinished last line does not hide the rest",
+    );
 }
 
 #[test]
@@ -1228,7 +1497,10 @@ fn retained_commands_and_terminal_authority_over_daemon_dvc() {
     let events = trajectory_json(&beacon, &bytes);
     let companion: Vec<_> = events
         .iter()
-        .filter(|event| field(event, "op") == Some("companion_dvc"))
+        .filter(|event| {
+            field(event, "op")
+                .is_some_and(|op| op.starts_with("terminal_") || op.starts_with("command_"))
+        })
         .collect();
     beacon.check(
         !companion.is_empty()
@@ -1366,256 +1638,5 @@ fn retained_command_lifecycle(beacon: &Beacon, core: &DaemonCore, target: &Canon
             None,
         ) == Err(DvcErrorCode::NotFound),
         "unknown runs are reported explicitly",
-    );
-}
-
-#[test]
-fn port_forward_lifecycle_metadata_only_and_no_auto_restore_on_reconnect() {
-    let beacon = Beacon(
-        "guest-files-and-loopback-forwarding",
-        "session-event-trajectory-store",
-    );
-    let scratch = Scratch::new(&beacon);
-    let guest = beacon.require(
-        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)),
-        "bind guest loopback service",
-    );
-    beacon.require(
-        guest.set_nonblocking(true),
-        "make the guest listener non-blocking",
-    );
-    let port = beacon
-        .require(guest.local_addr(), "guest service address")
-        .port();
-    let accept = |step: &str| accept_with_timeout(&beacon, &guest, Duration::from_secs(3), step);
-    let core = daemon_with_recovery(
-        &beacon,
-        &scratch,
-        vec!["--disconnect-on-observe".into(), "disconnected".into()],
-        true,
-        vec![Duration::from_millis(20), Duration::from_millis(40)],
-    );
-    let first = beacon.require(
-        core.open_session(request(&beacon, "alice", false)),
-        "open session",
-    );
-    let target = &first.target_id;
-    let _ = observation(&beacon, &core, target, first.generation, None);
-
-    beacon.check(
-        matches!(
-            core.port_forward_open(target, Caller::Agent, 0, None),
-            Err(DaemonError::InvalidRequest(_))
-        ),
-        "remotePort 0 is rejected before dispatch",
-    );
-    let a = beacon.require(
-        core.port_forward_open(target, Caller::Agent, port, None),
-        "open first forward",
-    );
-    let mut stream_a = accept("guest service accepts the first relayed loopback connection");
-    let b = beacon.require(
-        core.port_forward_open(target, Caller::Agent, port, None),
-        "open second forward",
-    );
-    let _stream_b = accept("guest service accepts the second relayed loopback connection");
-    beacon.check(
-        a.id != b.id && a.remote_port == port && b.remote_port == port,
-        "each forward gets a distinct id for the requested guest port",
-    );
-
-    // Live data crosses the tunnel in both directions.
-    const PING: &str = "tunnel-beacon-ping";
-    const PONG: &str = "tunnel-beacon-pong";
-    let stream_id = beacon.require(a.id.parse::<u64>(), "numeric tunnel id");
-    let exchange = |data: &[u8]| -> Vec<u8> {
-        let response = beacon.require(
-            core.dvc_call(
-                target,
-                Caller::Agent,
-                DVC_CHANNEL_TUNNEL.to_owned(),
-                DvcOp::TunnelData {
-                    stream_id,
-                    data_base64: STANDARD.encode(data),
-                },
-                None,
-            ),
-            "exchange tunnel data through the daemon",
-        );
-        let result = match response.payload {
-            DvcPayload::Ok { result } => result,
-            other => panic!(
-                "[BEACON FAILED: {} / {}] tunnel_data rejected: {other:?}",
-                beacon.0, beacon.1
-            ),
-        };
-        beacon.require(
-            STANDARD.decode(result["dataBase64"].as_str().unwrap_or_default()),
-            "decode tunnel data reply",
-        )
-    };
-    let mut returned = exchange(PING.as_bytes());
-    let mut received = vec![0; PING.len()];
-    beacon.require(
-        stream_a.read_exact(&mut received),
-        "guest service receives tunnel bytes",
-    );
-    beacon.check(
-        received == PING.as_bytes(),
-        "tunnel_data delivers the exact bytes to the guest service",
-    );
-    beacon.require(stream_a.write_all(PONG.as_bytes()), "guest service replies");
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while returned.len() < PONG.len() {
-        beacon.check(
-            Instant::now() < deadline,
-            "the guest reply returns through tunnel_data within the deadline",
-        );
-        thread::sleep(Duration::from_millis(10));
-        returned.extend(exchange(&[]));
-    }
-    beacon.check(
-        returned == PONG.as_bytes(),
-        "tunnel_data returns exactly the guest service reply",
-    );
-
-    let listed = beacon.require(core.port_forward_list(target), "list forwards");
-    beacon.check(
-        listed == [a.clone(), b.clone()],
-        "port_forward_list reports exactly the open forwards",
-    );
-    beacon.check(
-        matches!(
-            core.port_forward_close(target, Caller::Agent, b.id.clone()),
-            Ok(true)
-        ),
-        "closing an open forward reports removal",
-    );
-    beacon.check(
-        matches!(
-            core.port_forward_close(target, Caller::Agent, b.id.clone()),
-            Ok(false)
-        ),
-        "closing an already-closed forward reports nothing removed",
-    );
-    beacon.check(
-        matches!(
-            core.port_forward_close(target, Caller::Agent, "not-a-number".to_owned()),
-            Err(DaemonError::InvalidRequest(_))
-        ),
-        "malformed tunnel ids are rejected",
-    );
-    let listed = beacon.require(core.port_forward_list(target), "list after close");
-    beacon.check(
-        listed == std::slice::from_ref(&a),
-        "only the remaining forward is listed",
-    );
-
-    let dropped = core.observe(
-        target,
-        first.generation,
-        Caller::LocalOperator,
-        DesktopObserveRequest::default(),
-    );
-    beacon.check(
-        matches!(dropped, Err(DaemonError::SessionReconnecting { generation, .. })
-            if generation == first.generation),
-        "a transient disconnect enters bounded auto-recovery",
-    );
-    let generation = wait_for_recovery(&beacon, &core, target, first.generation);
-    beacon.check(
-        generation == first.generation + 1,
-        "recovery opens exactly one new generation",
-    );
-    let restored: Vec<PortForwardSummary> = beacon.require(
-        core.port_forward_list(target),
-        "list forwards after recovery",
-    );
-    beacon.check(
-        restored.is_empty(),
-        "tunnel loss tears down forwards and reconnect never restores them",
-    );
-    beacon.check(
-        matches!(
-            core.port_forward_close(target, Caller::Agent, a.id.clone()),
-            Ok(false)
-        ),
-        "a forward from the previous generation cannot be revived or closed again",
-    );
-    let reopened = beacon.require(
-        core.port_forward_open(target, Caller::Agent, port, None),
-        "explicitly reopen a forward on the new generation",
-    );
-    let _stream_reopened = accept("guest service accepts the explicit reopen");
-    let listed = beacon.require(core.port_forward_list(target), "list after explicit reopen");
-    beacon.check(
-        listed == [reopened],
-        "only explicitly reopened forwards exist on the new generation",
-    );
-
-    let events = beacon.require(core.events(target), "read archived and current events");
-    let count = |generation: u64, op: &str, outcome: &str| {
-        events
-            .iter()
-            .filter(|event| {
-                event.metadata.generation == generation
-                    && event.metadata.op == op
-                    && event.metadata.outcome == outcome
-            })
-            .count()
-    };
-    beacon.check(
-        count(first.generation, "port_forward_open", "opened") == 2
-            && count(first.generation, "port_forward_close", "closed") == 1
-            && count(first.generation, "port_forward_close", "not_found") == 1,
-        "first-generation open and close events are recorded once each",
-    );
-    beacon.check(
-        count(generation, "port_forward_open", "opened") == 1
-            && count(generation, "port_forward_close", "not_found") == 1,
-        "the new generation records only the explicit reopen, never an automatic restore",
-    );
-
-    let bytes = trajectory_bytes(&beacon, &scratch);
-    for marker in [PING, PONG] {
-        beacon.check(
-            !mentions(&bytes, marker) && !mentions(&bytes, &STANDARD.encode(marker)),
-            "tunnel payload bytes must occur zero times in the raw trajectory",
-        );
-    }
-    let raw = trajectory_json(&beacon, &bytes);
-    let forwards: Vec<_> = raw
-        .iter()
-        .filter(|event| field(event, "op").is_some_and(|op| op.starts_with("port_forward_")))
-        .collect();
-    beacon.check(
-        forwards.len() == 6
-            && forwards.iter().all(|event| {
-                field(event, "payloadStatus") == Some("metadata_only")
-                    && [
-                        "typedText",
-                        "clipboardText",
-                        "commandArgs",
-                        "uia",
-                        "frameRef",
-                    ]
-                    .iter()
-                    .all(|key| event.get(key).is_none())
-            }),
-        "port forward events are lifecycle metadata only",
-    );
-    let companion_events: Vec<_> = raw
-        .iter()
-        .filter(|event| field(event, "op") == Some("companion_dvc"))
-        .collect();
-    beacon.check(
-        !companion_events.is_empty(),
-        "tunnel data exchanges are recorded as companion operations",
-    );
-    beacon.check(
-        companion_events
-            .iter()
-            .all(|event| field(event, "payloadStatus") == Some("withheld")),
-        "tunnel payloads are neither inspected nor retained",
     );
 }

@@ -6,8 +6,6 @@ import {
   DesktopFilled,
   DesktopRegular,
   Dismiss12Regular,
-  PlugConnectedFilled,
-  PlugConnectedRegular,
   TimelineFilled,
   TimelineRegular,
   WindowConsoleFilled,
@@ -16,7 +14,7 @@ import {
 import { useWorkbench } from "../WorkbenchContext";
 import styles from "./WorkbenchTab.module.css";
 
-export type PanelIconKind = "desktop" | "trajectory" | "terminals" | "forwards" | "sessions";
+export type PanelIconKind = "desktop" | "trajectory" | "terminals" | "sessions";
 
 export interface WorkbenchTabParams {
   icon?: PanelIconKind;
@@ -33,8 +31,6 @@ function renderIcon(kind: PanelIconKind | undefined, active: boolean) {
       return active ? <TimelineFilled fontSize={size} /> : <TimelineRegular fontSize={size} />;
     case "terminals":
       return active ? <WindowConsoleFilled fontSize={size} /> : <WindowConsoleRegular fontSize={size} />;
-    case "forwards":
-      return active ? <PlugConnectedFilled fontSize={size} /> : <PlugConnectedRegular fontSize={size} />;
     case "sessions":
       return active ? <AppsListFilled fontSize={size} /> : <AppsListRegular fontSize={size} />;
     default:

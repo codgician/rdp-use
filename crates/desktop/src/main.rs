@@ -12,11 +12,12 @@ use std::{
 #[cfg(target_os = "linux")]
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rdp_use_daemon::{
+    Caller,
     auth_pipe::{
         self, DEVCENTER_CLIENT_ID, DEVCENTER_SIGN_IN_SCOPE, NATIVECLIENT_REDIRECT_URI, PkceSession,
         build_authorize_url, exchange_code_for_refresh_token, parse_nativeclient_redirect,
     },
-    mcp::{DaemonClient, McpConfig, default_state_dir},
+    mcp::{ClientConfig, DaemonClient},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -128,7 +129,7 @@ enum LoginPhase {
 }
 
 struct CommonArgs {
-    config: McpConfig,
+    config: ClientConfig,
     tenant: Option<String>,
     login_hint: Option<String>,
     scope: LoginScope,
@@ -137,15 +138,7 @@ struct CommonArgs {
 fn parse_common_args(
     raw_args: &[std::ffi::OsString],
 ) -> Result<CommonArgs, Box<dyn std::error::Error>> {
-    let mut config = McpConfig {
-        daemon_url: env::var("RDP_USE_DAEMON_URL")
-            .ok()
-            .filter(|v| !v.is_empty()),
-        token: env::var("RDP_USE_TOKEN").ok().filter(|v| !v.is_empty()),
-        state_dir: default_state_dir(),
-        autostart: true,
-        extra_daemon_args: Vec::new(),
-    };
+    let mut config = ClientConfig::from_env(Caller::LocalOperator);
     let mut tenant = None;
     let mut login_hint = None;
     let mut scope = LoginScope::default();
@@ -352,7 +345,7 @@ impl Drop for KeyboardGrab {
 /// key) stay with the host because these platforms have no window keyboard grab.
 #[cfg(not(target_os = "linux"))]
 #[derive(Default)]
-struct KeyboardGrab;
+struct KeyboardGrab {}
 
 #[cfg(not(target_os = "linux"))]
 impl KeyboardGrab {

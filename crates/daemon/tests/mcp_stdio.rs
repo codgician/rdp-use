@@ -1,10 +1,11 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeSet, fs, path::PathBuf, sync::Arc};
 
 use rdp_use_daemon::{
-    DaemonConfig, DaemonCore,
-    mcp::{DaemonClient, run_mcp_loop},
-    server::{ServerConfig, serve},
+    Caller, DaemonConfig, DaemonCore,
+    mcp::{ClientConfig, DaemonClient, DaemonStateFile, run_mcp_loop, write_daemon_state},
+    server::{AgentAccess, ServerConfig, serve},
 };
+use rdp_use_protocol::RecordingDetail;
 use serde_json::{Value, json};
 use tokio::{io::BufReader, net::TcpListener};
 
@@ -279,6 +280,286 @@ fn tool_json(result: &Value) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_acts_as_the_agent_and_yields_to_a_person() {
+    const TARGET: &str = "direct-rdp://127.0.0.1:3389";
+    const PASSWORD: &str = "mcp-sign-in-password-c04e";
+    const OPERATOR_TOKEN: &str = "operator-token-for-tests";
+
+    let scratch = std::env::temp_dir().join(format!("rdp-use-mcp-{}", uuid::Uuid::new_v4()));
+    let state_dir = scratch.join("state");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    write_daemon_state(
+        &state_dir,
+        &DaemonStateFile {
+            url: url.clone(),
+            operator_token: OPERATOR_TOKEN.to_owned(),
+            agent_token: "agent-token-for-tests".to_owned(),
+            pid: std::process::id(),
+        },
+    )
+    .unwrap();
+    let mut daemon_cfg = DaemonConfig {
+        recording: RecordingDetail::Full,
+        recording_dir: scratch.join("recordings"),
+        ..DaemonConfig::default()
+    };
+    daemon_cfg.worker.binary = mock_worker_bin();
+    daemon_cfg.worker.args = vec!["--backend".into(), "mock".into()];
+    let server_handle = tokio::spawn(serve(
+        listener,
+        Arc::new(DaemonCore::new(daemon_cfg)),
+        ServerConfig {
+            token: Some(OPERATOR_TOKEN.to_owned()),
+            agent: Some(AgentAccess {
+                token: "agent-token-for-tests".to_owned(),
+                targets: None,
+            }),
+            viewer_dir: None,
+        },
+    ));
+
+    // Exactly how `rdp-use mcp` finds a running daemon.
+    let client = DaemonClient::connect_or_start(&ClientConfig {
+        caller: Caller::Agent,
+        daemon_url: None,
+        token: None,
+        state_dir,
+        autostart: false,
+    })
+    .await
+    .unwrap();
+    let person = DaemonClient::new(url, OPERATOR_TOKEN.to_owned()).unwrap();
+    let (client_io, server_io) = tokio::io::duplex(4 * 1024 * 1024);
+    let (server_read, server_write) = tokio::io::split(server_io);
+    let mcp_task = tokio::spawn(run_mcp_loop(
+        client,
+        BufReader::new(server_read),
+        server_write,
+    ));
+    let (client_read, mut w) = tokio::io::split(client_io);
+    let mut r = BufReader::new(client_read);
+
+    // Every argument that tools/list declares for session_open is accepted.
+    let tools = rpc(
+        &mut w,
+        &mut r,
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
+    )
+    .await;
+    let declared: BTreeSet<_> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "session_open")
+        .unwrap()["inputSchema"]["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    let arguments = json!({
+        "targetId": TARGET, "user": "alice", "password": PASSWORD, "domain": "CONTOSO",
+        "tlsFingerprint": format!("sha256:{}", "a".repeat(64)), "force": false,
+        "width": 640, "height": 480, "clipboard": true, "reducedEffects": false
+    });
+    assert_eq!(
+        arguments
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>(),
+        declared
+    );
+    let open = call_tool(&mut w, &mut r, 2, "session_open", arguments).await;
+    assert_eq!(tool_json(&open)["humanTakeover"], false);
+    let misplaced = call_tool(
+        &mut w,
+        &mut r,
+        3,
+        "session_open",
+        json!({"targetId": TARGET, "user": "alice", "domain": "CONTOSO"}),
+    )
+    .await;
+    assert_eq!(misplaced["isError"], true, "a domain alone signs in nobody");
+
+    // The person takes over; the agent sees it and is told why its input is refused.
+    let takeover = format!(
+        "/sessions/{}/takeover",
+        percent_encoding::utf8_percent_encode(TARGET, percent_encoding::NON_ALPHANUMERIC)
+    );
+    person
+        .post_json(&takeover, &json!({ "active": true }))
+        .await
+        .unwrap();
+    let sessions = call_tool(&mut w, &mut r, 4, "session_list", json!({})).await;
+    assert_eq!(tool_json(&sessions)["sessions"][0]["humanTakeover"], true);
+    let observed = call_tool(
+        &mut w,
+        &mut r,
+        5,
+        "desktop_observe",
+        json!({"targetId": TARGET}),
+    )
+    .await;
+    let observed = tool_json(&observed);
+    assert_eq!(observed["humanTakeover"], true);
+    let input = json!({
+        "targetId": TARGET, "observationId": observed["observationId"],
+        "generation": observed["generation"], "actions": [{"type": "type", "text": "from the agent"}]
+    });
+    for (id, name, args) in [
+        (6, "desktop_input", input.clone()),
+        (7, "clipboard_read", json!({"targetId": TARGET})),
+        (
+            8,
+            "clipboard_write",
+            json!({"targetId": TARGET, "text": "x"}),
+        ),
+        (
+            9,
+            "window_activate",
+            json!({"targetId": TARGET, "windowRef": "0x1"}),
+        ),
+        (10, "session_close", json!({"targetId": TARGET})),
+    ] {
+        let refused = call_tool(&mut w, &mut r, id, name, args).await;
+        assert!(
+            refused["isError"] == true
+                && refused["content"][0]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("HUMAN_TAKEOVER")),
+            "{name} must yield to the person: {refused}"
+        );
+    }
+    let info = call_tool(
+        &mut w,
+        &mut r,
+        11,
+        "guest_info",
+        json!({"targetId": TARGET}),
+    )
+    .await;
+    tool_json(&info);
+    person
+        .post_json(&takeover, &json!({ "active": false }))
+        .await
+        .unwrap();
+    let delivered = call_tool(&mut w, &mut r, 12, "desktop_input", input).await;
+    assert_eq!(tool_json(&delivered)["outcome"], "completed");
+
+    // The agent has the operator's authority: only the missing sign-in stops this.
+    let box_power = json!({
+        "devCenterUri": "https://example.devcenter.azure.com", "projectName": "p",
+        "name": "box", "action": "start"
+    });
+    let power = call_tool(&mut w, &mut r, 13, "box_power", box_power).await;
+    assert!(
+        power["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("DEVCENTER_AUTH_REQUIRED")),
+        "{power}"
+    );
+
+    // The recording attributes every step and never holds the sign-in password.
+    let recordings = call_tool(&mut w, &mut r, 14, "recording_list", json!({})).await;
+    let recording_id = tool_json(&recordings)["recordings"][0]["recordingId"].clone();
+    let first = call_tool(
+        &mut w,
+        &mut r,
+        15,
+        "recording_read",
+        json!({"recordingId": recording_id, "limit": 1}),
+    )
+    .await;
+    let first = tool_json(&first);
+    assert_eq!(first["events"].as_array().unwrap().len(), 1);
+    assert_eq!(first["more"], true);
+    let rest = call_tool(
+        &mut w,
+        &mut r,
+        16,
+        "recording_read",
+        json!({"recordingId": recording_id, "afterSeq": first["events"][0]["seq"]}),
+    )
+    .await;
+    let rest = tool_json(&rest);
+    assert_eq!(rest["more"], false);
+    let events = rest["events"].as_array().unwrap();
+    assert_eq!(events[0]["seq"], 2, "paging neither skips nor repeats");
+    for event in events {
+        let expected = if event["op"] == "human_takeover" {
+            "local-operator"
+        } else {
+            "agent"
+        };
+        assert_eq!(event["caller"], expected, "{event}");
+    }
+    let frame_ref = events
+        .iter()
+        .find(|event| event["op"] == "desktop_input" && event["outcome"] == "admitted")
+        .unwrap()["frameRef"]
+        .clone();
+    let frame = call_tool(
+        &mut w,
+        &mut r,
+        17,
+        "recording_frame",
+        json!({"frameRef": frame_ref}),
+    )
+    .await;
+    assert_eq!(frame["content"][0]["type"], "image", "{frame}");
+    let log = scratch
+        .join("recordings")
+        .join(recording_id.as_str().unwrap())
+        .join("events.jsonl");
+    assert!(!fs::read_to_string(log).unwrap().contains(PASSWORD));
+
+    drop(w);
+    drop(r);
+    mcp_task.await.unwrap().unwrap();
+    server_handle.abort();
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_limited_to_targets_cannot_reach_beyond_them() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server_handle = tokio::spawn(serve(
+        listener,
+        Arc::new(DaemonCore::new(DaemonConfig::default())),
+        ServerConfig {
+            token: Some("operator-token".to_owned()),
+            agent: Some(AgentAccess {
+                token: "agent-token".to_owned(),
+                targets: Some(["direct-rdp://allowed:3389".parse().unwrap()].into()),
+            }),
+            viewer_dir: None,
+        },
+    ));
+    let agent = DaemonClient::new(url, "agent-token".to_owned()).unwrap();
+    for (path, body) in [
+        (
+            "/sessions/open",
+            json!({"targetId": "direct-rdp://other:3389", "user": "alice"}),
+        ),
+        (
+            "/devbox/power",
+            json!({
+                "devCenterUri": "https://example.devcenter.azure.com", "projectName": "p",
+                "name": "box", "action": "start"
+            }),
+        ),
+    ] {
+        let refused = agent.post_json(path, &body).await.unwrap_err();
+        assert!(refused.contains("FORBIDDEN"), "{path}: {refused}");
+    }
+    server_handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_stdio_clipboard_and_retained_command_tools() {
     const TARGET: &str = "direct-rdp://127.0.0.1:3389";
     const CLIPBOARD_TEXT: &str = "mcp clipboard payload \u{2713}";
@@ -352,9 +633,9 @@ async fn mcp_stdio_clipboard_and_retained_command_tools() {
         "file_read",
         "file_list",
         "file_write",
-        "port_forward_open",
-        "port_forward_list",
-        "port_forward_close",
+        "recording_list",
+        "recording_read",
+        "recording_frame",
         "project_list",
         "box_list",
         "pool_list",

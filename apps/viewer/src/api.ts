@@ -15,7 +15,6 @@ import type {
   Observation,
   ObserveRequest,
   OpenSessionRequest,
-  PortForwardSummary,
   SessionConflict,
   SessionSummary,
   TrajectoryEvent,
@@ -61,8 +60,6 @@ export class ApiError extends Error {
   }
 }
 
-type HttpMethod = "GET" | "POST" | "DELETE";
-
 interface StreamHandlers {
   onOpen: () => void;
   onMessage: (message: StreamMessage) => void;
@@ -76,11 +73,10 @@ export class ViewerApi {
     path: string,
     body?: object,
     signal?: AbortSignal,
-    method: HttpMethod = body === undefined ? "GET" : "POST",
   ): Promise<T> {
     const headers = new Headers({ Authorization: `Bearer ${this.token}` });
     const init: RequestInit = {
-      method,
+      method: body === undefined ? "GET" : "POST",
       headers,
       credentials: "omit",
       cache: "no-store",
@@ -144,28 +140,6 @@ export class ViewerApi {
       `${sessionPath(targetId)}/dvc`,
       requestId === undefined ? { channel, op } : { channel, op, requestId },
       signal,
-    );
-  }
-
-  listPortForwards(targetId: string, signal?: AbortSignal) {
-    return this.request<{ portForwards: PortForwardSummary[] }>(
-      `${sessionPath(targetId)}/tunnels`, undefined, signal,
-    );
-  }
-
-  openPortForward(targetId: string, remotePort: number, localPort?: number) {
-    return this.request<PortForwardSummary>(
-      `${sessionPath(targetId)}/tunnels`,
-      localPort === undefined ? { remotePort } : { remotePort, localPort },
-    );
-  }
-
-  closePortForward(targetId: string, tunnelId: string) {
-    return this.request<{ closed: boolean }>(
-      `${sessionPath(targetId)}/tunnels/${encodeURIComponent(tunnelId)}`,
-      undefined,
-      undefined,
-      "DELETE",
     );
   }
 

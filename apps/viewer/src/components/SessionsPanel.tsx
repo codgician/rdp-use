@@ -77,9 +77,13 @@ export function SessionsPanel() {
                         companion: {entry.companionStatus}
                       </span>
                     )}
-                    {entry.portForwards.length > 0 && (
-                      <span className={`${ui.badge} ${ui.mono}`} title="Active loopback port forwards">
-                        tunnels: {entry.portForwards.map((p) => `${p.localPort}→${p.remotePort}`).join(", ")}
+                    {entry.recording === "full" && (
+                      <span
+                        className={ui.badge}
+                        data-tone="private"
+                        title="Screenshots, typed text, clipboard, commands, and output are kept on this machine"
+                      >
+                        recording everything
                       </span>
                     )}
                     {entry.humanTakeover && (

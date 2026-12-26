@@ -1,8 +1,8 @@
 use std::{error::Error, io, io::Cursor};
 
 use rdp_use_protocol::{
-    CanonicalTarget, Rect, RetentionPolicy, TrajectoryCapture, TrajectoryEvent, TrajectoryMetadata,
-    TrajectoryPayload,
+    CanonicalTarget, InputAction, RecordingDetail, Rect, TrajectoryCapture, TrajectoryEvent,
+    TrajectoryMetadata, TrajectoryPayload,
     frame::{compute_dirty_bbox, crop_rgba},
     ipc::{read_message, write_message},
 };
@@ -69,7 +69,7 @@ fn dirty_bbox_accounts_for_alpha_and_separate_rows() -> Result<(), Box<dyn Error
 }
 
 #[test]
-fn trajectory_redacts_all_payload_fields_before_serializing() -> Result<(), Box<dyn Error>> {
+fn metadata_recordings_drop_all_payload_fields_before_serializing() -> Result<(), Box<dyn Error>> {
     let metadata = TrajectoryMetadata {
         seq: 1,
         timestamp_ms: 0,
@@ -85,37 +85,36 @@ fn trajectory_redacts_all_payload_fields_before_serializing() -> Result<(), Box<
         crop: None,
     };
     let payload = TrajectoryPayload {
-        typed_text: vec!["typed-secret".to_owned()],
-        clipboard_text: Some("clipboard-secret".to_owned()),
-        command_args: vec!["argument-secret".to_owned()],
         frame_ref: Some("private-frame".to_owned()),
-        uia: Some(serde_json::json!({ "name": "private-window" })),
+        actions: vec![InputAction::Type {
+            text: "typed-secret".to_owned(),
+        }],
+        clipboard_text: Some("clipboard-secret".to_owned()),
+        request: Some(serde_json::json!({ "args": ["argument-secret"] })),
+        response: Some(serde_json::json!({ "name": "private-window" })),
     };
-    let approved = TrajectoryEvent::new(
+    let full = TrajectoryEvent::new(
         metadata.clone(),
-        RetentionPolicy::ApprovedPayloads,
+        RecordingDetail::Full,
         TrajectoryCapture::Available(payload.clone()),
     );
-    let approved_json = serde_json::to_value(&approved)?;
-    assert_eq!(approved_json["typedText"][0], "typed-secret");
-    assert_eq!(
-        serde_json::from_value::<TrajectoryEvent>(approved_json)?,
-        approved
-    );
+    let full_json = serde_json::to_value(&full)?;
+    assert_eq!(full_json["actions"][0]["text"], "typed-secret");
+    assert_eq!(serde_json::from_value::<TrajectoryEvent>(full_json)?, full);
 
     let withheld = TrajectoryEvent::new(
         metadata,
-        RetentionPolicy::default(),
+        RecordingDetail::default(),
         TrajectoryCapture::Available(payload),
     );
     let withheld_json = serde_json::to_value(withheld)?;
     assert_eq!(withheld_json["payloadStatus"], "withheld");
     for field in [
-        "typedText",
-        "clipboardText",
-        "commandArgs",
         "frameRef",
-        "uia",
+        "actions",
+        "clipboardText",
+        "request",
+        "response",
     ] {
         assert!(withheld_json.get(field).is_none(), "serialized {field}");
     }

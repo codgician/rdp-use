@@ -19,6 +19,7 @@ declare const styles: {
   readonly "kvValue": string;
   readonly "modeBar": string;
   readonly "outcomeDot": string;
+  readonly "recorded": string;
   readonly "stepDuration": string;
   readonly "stepMain": string;
   readonly "stepOp": string;

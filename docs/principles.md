@@ -35,6 +35,7 @@ failures demonstrated by evaluation.
 ## privacy-by-omission
 
 Treat pixels, UI trees, terminal I/O, clipboard, and browser data as potentially
-sensitive. Use synthetic identities and inputs for shareable runs.
+sensitive. The operator chooses how much a recording keeps, and it stays on their
+machine. Use synthetic identities and inputs for shareable runs.
 
-- Boundary: Retain or export detail only in approved, non-sensitive scopes. Omit content whose safety cannot be established rather than relying on later redaction.
+- Boundary: No setting records sign-in credentials or tokens. Share or export only content known to be safe, and omit the rest rather than relying on later redaction.

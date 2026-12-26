@@ -1,7 +1,7 @@
 ---
 date: 2026-12-13
 principles: [explicit-authority, clean-extensible-architecture]
-facts: [freerdp-native-aad-connection, cloudap-prt-strength-rollover, msrdc-native-client-token-flow, linux-broker-interactive-mfa, linux-webkitgtk-ctap2-fido2-bridge, freerdp-aad-helper-pipe-protocol, entra-msrdc-arm-client-isolation-and-sif]
+facts: [freerdp-native-aad-connection, freerdp-default-avd-client-id, cloudap-prt-strength-rollover, msrdc-native-client-token-flow, linux-broker-interactive-mfa, linux-webkitgtk-ctap2-fido2-bridge, freerdp-aad-helper-pipe-protocol, entra-msrdc-arm-client-isolation-and-sif]
 specs: [session-discovery-and-auth, desktop-shell-ergonomics]
 supersedes: [zero-port-fido2-auth]
 ---
@@ -11,15 +11,15 @@ supersedes: [zero-port-fido2-auth]
 **Choice.** Use operator-approved local FIDO2 sign-in with no external desktop
 browser dependency, no browser extension, and no host-login TCP listener. Use
 Microsoft's first-party MSRDC `client_id`
-`a85cf173-4192-42f8-81fa-777a763e6e2c` as a proof-of-concept and reference
-premise, not a claim of third-party production support. Use its HTTPS
+`a85cf173-4192-42f8-81fa-777a763e6e2c`, the same one FreeRDP uses by default, as
+a proof-of-concept and reference premise, not a claim of third-party production
+support. Use its HTTPS
 `nativeclient` redirect with PKCE `S256` and OAuth state validation.
 
 Capture the expected redirect exclusively inside an owned embedded renderer
 (`crates/desktop`, built on Rust `tao` + `wry`: native WebView2 on Windows,
 WKWebView on macOS, and WebKitGTK + a Rust `ctap-hid-fido2` USB HID WebAuthn
-bridge on Linux, or Electron `BrowserWindow` if the optional Electron shell is
-used), with `auth import` as the headless fallback. Never spawn or depend on an
+bridge on Linux), with `auth import` as the headless fallback. Never spawn or depend on an
 external desktop browser such as Microsoft Edge (`msedge --remote-debugging-pipe`)
 or Chrome for host sign-in. The no-port rule applies to host sign-in, not to
 the session-authorized guest loopback CDP channel.
@@ -38,7 +38,7 @@ than weaken MFA. Consent stays with the operator.
 
 **Cost & rejected.** Rejects launching an external desktop browser
 (`msedge --remote-debugging-pipe`) to satisfy the owner's hard constraint of
-zero external browser or extension dependency. On Linux without Electron, this
+zero external browser or extension dependency. On Linux, this
 requires building or invoking an owned embedded WebAuthn-capable WebView helper
 (heavier than spawning a preinstalled browser) because the tested Linux broker
 (`microsoft-identity-broker` 3.0.x WebKitGTK) does not offer WebAuthn FIDO2,

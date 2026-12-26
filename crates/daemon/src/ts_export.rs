@@ -10,7 +10,7 @@ use rdp_use_protocol::{
     ActionResult, ActionStatus, BatchOutcome, CanonicalTarget, ClickPoint, ClipboardReadResponse,
     ClipboardWriteRequest, ClipboardWriteResponse, DesktopInputRequest, DesktopInputResponse,
     DesktopObserveRequest, DesktopObserveResponse, InputAction, InputPath, MouseButton,
-    PayloadStatus, PortForwardSummary, Rect, SessionState, SessionSummary, TargetProvider,
+    PayloadStatus, RecordingDetail, Rect, SessionState, SessionSummary, TargetProvider,
     TrajectoryEvent, TrajectoryMetadata, TrajectoryPayload,
     ipc::{AvdConnectAuth, DirectRdpAuth},
 };
@@ -79,8 +79,8 @@ fn export_ts_bindings() {
     ConnectStage::export_all_to(&out_dir).unwrap();
     OpenSessionRequest::export_all_to(&out_dir).unwrap();
     PayloadStatus::export_all_to(&out_dir).unwrap();
-    PortForwardSummary::export_all_to(&out_dir).unwrap();
     PowerAction::export_all_to(&out_dir).unwrap();
+    RecordingDetail::export_all_to(&out_dir).unwrap();
     Rect::export_all_to(&out_dir).unwrap();
     SessionConflict::export_all_to(&out_dir).unwrap();
     SessionState::export_all_to(&out_dir).unwrap();

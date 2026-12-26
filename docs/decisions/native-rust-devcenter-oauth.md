@@ -9,7 +9,7 @@ supersedes: [devbox-lifecycle-via-devcenter-rest]
 # native-rust-devcenter-oauth
 
 **Choice.** Keep Azure Dev Box discovery (`project_list`, `box_list`,
-`pool_list`, `box_get`) and explicit lifecycle mutations (`box_create`,
+`pool_list`) and explicit lifecycle mutations (`box_create`,
 `box_power` for `start`/`stop`/`hibernate`) over Azure Dev Center REST
 (`2024-02-01`) and Azure Resource Graph. Acquire Entra OAuth2 tokens natively
 in Rust using PKCE. The embedded `rdp-use-desktop` WebView captures the

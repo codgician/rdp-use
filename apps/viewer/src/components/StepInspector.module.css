@@ -244,8 +244,9 @@
   color: var(--text-primary);
 }
 
-/* Progressive disclosure for technical IDs */
+/* Progressive disclosure for technical IDs. Its hidden overflow would otherwise let the pane squash it. */
 .disclosure {
+  flex-shrink: 0;
   border-radius: var(--radius-panel);
   background-color: var(--surface-panel);
   border: var(--size-border) solid var(--border-subtle);
@@ -272,6 +273,16 @@
   padding-top: var(--space-2);
 }
 
+.recorded {
+  margin: 0;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  border-top: var(--size-border) solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--font-size-micro);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* UIA Tree */
 .uiaTree {
   margin: 0;
@@ -280,12 +291,6 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-}
-
-.uiaTree .uiaTree {
-  padding-left: var(--space-3);
-  border-left: var(--size-border) solid var(--border-subtle);
-  margin-left: var(--space-2);
 }
 
 .uiaNodeBtn {

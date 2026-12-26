@@ -8,7 +8,7 @@ mod target;
 pub mod trajectory;
 pub use target::{CanonicalTarget, TargetError, TargetProvider};
 pub use trajectory::{
-    ClickPoint, PayloadStatus, RetentionPolicy, TrajectoryCapture, TrajectoryEvent,
+    ClickPoint, PayloadStatus, RecordingDetail, TrajectoryCapture, TrajectoryEvent,
     TrajectoryMetadata, TrajectoryPayload,
 };
 
@@ -55,20 +55,13 @@ pub struct SessionSummary {
     pub height: u32,
     pub auth_status: String,
     pub companion_status: String,
-    pub port_forwards: Vec<PortForwardSummary>,
-    #[serde(default)]
+    /// A person has taken over: the agent's mouse, keyboard, clipboard, and window
+    /// actions are turned away.
     pub human_takeover: bool,
+    pub recording: RecordingDetail,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub disconnect_reason: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct PortForwardSummary {
-    pub id: String,
-    pub local_port: u16,
-    pub remote_port: u16,
 }
 
 /// A rectangle in full-desktop physical pixels.
@@ -105,6 +98,7 @@ pub struct DesktopObserveResponse {
     pub height: u32,
     pub unchanged: bool,
     pub baseline_reset: bool,
+    pub human_takeover: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub crop: Option<Rect>,

@@ -16,7 +16,6 @@ import { DesktopCanvas } from "./components/DesktopCanvas";
 import ui from "./styles/primitives.module.css";
 import type { DesktopGeometry, DesktopSource } from "./components/DesktopCanvas";
 import { NewConnectionDialog } from "./components/NewConnectionDialog";
-import { PortForwardsPanel } from "./components/PortForwardsPanel";
 import { SessionsPanel } from "./components/SessionsPanel";
 import { StepInspector } from "./components/StepInspector";
 import { TerminalsPanel } from "./components/TerminalsPanel";
@@ -35,7 +34,7 @@ import {
 } from "./WorkbenchContext";
 import type { SessionInspectState, SessionStreamSnapshot } from "./WorkbenchContext";
 
-const LAYOUT_STORAGE_KEY = "rdp-use.dockview.layout.v2";
+const LAYOUT_STORAGE_KEY = "rdp-use.dockview.layout.v3";
 const EMPTY_DESKTOP_PANEL_ID = "desktop:empty";
 const DEFAULT_GEOMETRY = { width: 1280, height: 720 };
 
@@ -156,7 +155,7 @@ function DesktopPanelView({ params, syncTakeover, syncSessions }: DesktopPanelPr
     if (eventFrameRef(step)) {
       source = { kind: "empty", message: "Retained frame preview is not loaded in this view." };
     } else if (step?.payloadStatus === "withheld") {
-      source = { kind: "empty", message: "Frame withheld by metadata-only trajectory policy." };
+      source = { kind: "empty", message: "This recording keeps metadata only, so no frame was kept." };
     } else {
       source = { kind: "empty", message: "No frame recorded for this step." };
     }
@@ -365,7 +364,6 @@ function TrajectoryPanelView() {
 const dockComponents = {
   trajectory: TrajectoryPanelView,
   terminals: TerminalsPanel,
-  forwards: PortForwardsPanel,
   sessions: SessionsPanel,
 };
 
@@ -436,15 +434,6 @@ function buildDefaultLayout(api: DockviewApi, targetIds: string[]) {
     tabComponent: "fluent",
     title: "Terminals",
     params: { icon: "terminals", closable: false },
-    position: { referencePanel: sessionsPanel, direction: "within" },
-  });
-
-  api.addPanel({
-    id: "forwards",
-    component: "forwards",
-    tabComponent: "fluent",
-    title: "Port Forwards",
-    params: { icon: "forwards", closable: false },
     position: { referencePanel: sessionsPanel, direction: "within" },
   });
 

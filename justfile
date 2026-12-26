@@ -1,5 +1,8 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+# @compass configurable-recording-detail
+export RDP_USE_RECORDING := env("RDP_USE_RECORDING", "full")
+
 # Regenerate Viewer TypeScript contracts from Rust types (single source of truth).
 gen-types:
     cargo test -p rdp-use-daemon export_ts_bindings -- --ignored --nocapture

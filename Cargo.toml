@@ -16,7 +16,14 @@ png = "0.17"
 uuid = { version = "1", features = ["serde", "v4"] }
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["fs", "trace"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 sha2 = "0.10"
 ts-rs = { version = "10", features = ["serde-json-impl", "no-serde-warnings"] }
+
+# Every observation and input moves whole frames through these, which is slow when
+# they are not optimized.
+[profile.dev.package]
+base64.opt-level = 3
+fdeflate.opt-level = 3
+png.opt-level = 3
+serde_json.opt-level = 3
+sha2.opt-level = 3

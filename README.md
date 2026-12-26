@@ -7,11 +7,13 @@
 [![Release](https://github.com/codgician/rdp-use/actions/workflows/release.yml/badge.svg)](https://github.com/codgician/rdp-use/actions/workflows/release.yml)
 [![Compass](https://github.com/codgician/rdp-use/actions/workflows/compass.yml/badge.svg)](https://github.com/codgician/rdp-use/actions/workflows/compass.yml)
 
-A local-first, cross-platform MCP server, CLI, and live workbench for AI-driven computer use over RDP — supporting both Direct RDP and Azure Virtual Desktop / Microsoft Dev Box.
+A local-first MCP server, CLI, and live workbench for AI-driven computer use over RDP — supporting both Direct RDP and Azure Virtual Desktop / Microsoft Dev Box.
 
-Each session runs in an isolated FreeRDP 3 worker process with structured guest companion channels (`RdpUse.{Control,Maintenance,Tunnel}.v1`), zero-port FIDO2 authentication, and metadata-only trajectory auditing by default.
+It runs on Linux hosts today. Windows and macOS builds compile but cannot connect yet.
 
-Built for safe human-in-the-loop oversight with side-by-side live desktop viewing, action step inspection, single-user session conflict fencing, and one-click operator takeover.
+Each session runs in an isolated FreeRDP 3 worker process with structured guest companion channels, zero-port FIDO2 authentication, and a local recording that keeps metadata only by default.
+
+An agent works on the desktop while a person watches. The person can take over with one click; the agent sees that, and its mouse, keyboard, clipboard, and window actions wait until control is released.
 
 ## Quick Start
 
@@ -41,7 +43,9 @@ Add `rdp-use mcp` to your MCP client configuration (it automatically starts and 
 }
 ```
 
-Available MCP tools include `session_open` / `session_list` / `session_close`, `desktop_observe`, `desktop_input`, `guest_info`, `command_run`, `terminal_*`, `file_*`, `port_forward_*`, `trajectory_list`, and `auth_status`.
+Available MCP tools include `session_open` / `session_list` / `session_close`, `desktop_observe`, `desktop_input`, `guest_info`, `command_run`, `terminal_*`, `file_*`, `recording_*`, `trajectory_list`, and `auth_status`.
+
+To connect to a Windows machine directly, call `session_open` with `targetId` (`direct-rdp://host:3389`), `user`, `password`, and `tlsFingerprint`, the SHA-256 fingerprint of the server's certificate.
 
 ### 3. Open the Live Workbench
 
@@ -51,12 +55,14 @@ Run the local daemon directly to serve the Dockview + Fluent 2 web workbench on 
 ./target/debug/rdp-use daemon
 ```
 
+Add `--recording full` to also keep screenshots, typed text, clipboard, commands, and their output on this machine, for example to find out why a run failed. It can capture passwords typed into the remote desktop. The `just` commands in this repository turn it on.
+
 ### 4. Authenticate for AVD / Dev Box (optional)
 
-For Azure Virtual Desktop / Microsoft Dev Box targets, sign in once with your operator identity over the zero-port browser pipe (or import a refresh token):
+For Azure Virtual Desktop / Microsoft Dev Box targets, sign in once with your operator identity in the embedded sign-in window (or import a refresh token):
 
 ```bash
-# Zero-port FIDO2 sign-in (Linux Edge over anonymous FD 3/4 pipe)
+# FIDO2 sign-in in the embedded window; opens no browser and no local port
 ./target/debug/rdp-use auth login --tenant <TENANT_ID> --login-hint you@example.com
 
 # Check vault status

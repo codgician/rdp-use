@@ -13,9 +13,10 @@ use std::{
 use rdp_use_protocol::{
     ActionResult, ActionStatus, BatchOutcome, CanonicalTarget, ClickPoint, ClipboardReadResponse,
     ClipboardWriteResponse, ConnectionPrefs, DesktopInputRequest, DesktopInputResponse,
-    DesktopObserveRequest, DesktopObserveResponse, InputAction, InputPath, Rect, RetentionPolicy,
+    DesktopObserveRequest, DesktopObserveResponse, InputAction, InputPath, RecordingDetail, Rect,
     SessionState, SessionSummary, TargetProvider, TrajectoryCapture, TrajectoryEvent,
     TrajectoryMetadata, TrajectoryPayload,
+    dvc::{DvcOp, DvcPayload},
     frame::FrameError,
     ipc::{
         AvdConnectAuth, DirectRdpAuth, InputDelivery, InterruptionReason, MAX_IPC_REQUEST_BYTES,
@@ -32,7 +33,7 @@ use crate::{
     avd::{self, AvdError, RdpTokenVault},
     devcenter::DevCenterVault,
     observe::{Frame, ObservationMode, Observations, valid_geometry},
-    trajectory::{TrajectoryStore, read_events},
+    trajectory::{self, RecordingInfo, TrajectoryStore, read_events},
     worker::{ConnectAuth, DisconnectCause, Worker, WorkerConfig, WorkerError},
 };
 
@@ -50,7 +51,8 @@ const RECOVERY_BACKOFFS: &[Duration] = &[
     Duration::from_secs(5),
 ];
 
-/// An identity assigned by the trusted transport, not by request JSON.
+/// Who is acting, decided by the token they connected with, never by request JSON.
+// @compass agent-operator-by-default
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Caller {
     LocalOperator,
@@ -69,9 +71,10 @@ impl Caller {
 #[derive(Debug, Clone)]
 pub struct DaemonConfig {
     pub worker: WorkerConfig,
-    pub trajectory_dir: Option<PathBuf>,
+    pub recording_dir: PathBuf,
     pub vault_path: Option<PathBuf>,
-    pub retention_policy: RetentionPolicy,
+    // @compass configurable-recording-detail
+    pub recording: RecordingDetail,
     /// Automatically recover transient disconnects in the background with bounded backoff.
     pub auto_reconnect: bool,
     /// Override recovery backoff schedule (defaults to 1s, 2s, 5s).
@@ -82,9 +85,9 @@ impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
             worker: WorkerConfig::default(),
-            trajectory_dir: None,
+            recording_dir: std::env::temp_dir().join("rdp-use-recordings"),
             vault_path: None,
-            retention_policy: RetentionPolicy::default(),
+            recording: RecordingDetail::default(),
             auto_reconnect: true,
             recovery_backoffs: RECOVERY_BACKOFFS.to_vec(),
         }
@@ -183,8 +186,12 @@ pub enum DaemonError {
     StaleObservation,
     #[error("the authenticated caller is not authorized for this action")]
     Forbidden,
-    #[error("the local operator has taken control of this session")]
+    #[error(
+        "a person has taken over this session: its mouse, keyboard, clipboard, window focus, and closing are theirs until they release it; commands, files, and terminals keep working"
+    )]
     HumanTakeover,
+    #[error("no recording or frame has this ID")]
+    RecordingNotFound,
     #[error("RDP clipboard redirection is disabled or unavailable for this session")]
     ClipboardDisabled,
     #[error("RDP clipboard request failed: {0}")]
@@ -276,8 +283,8 @@ struct ReconnectProfile {
 
 struct RecoveryRuntime {
     worker: WorkerConfig,
-    trajectory_dir: Option<PathBuf>,
-    retention_policy: RetentionPolicy,
+    recording_dir: PathBuf,
+    recording: RecordingDetail,
     auto_reconnect: bool,
     recovery_backoffs: Vec<Duration>,
     vault: Arc<RdpTokenVault>,
@@ -381,7 +388,7 @@ impl Target {
 
     fn close_locked(&mut self, caller: Caller) -> Result<(), DaemonError> {
         let session = self.active()?;
-        session.check_control(caller)?;
+        session.check_control("connection_close", caller)?;
         let audit = Audit::new("connection_close", caller.label());
         if let Some(worker) = session.worker.take() {
             worker.close();
@@ -393,7 +400,7 @@ impl Target {
             Detail::None,
             TrajectoryCapture::None,
         );
-        let archive = session.trajectory.path().to_owned();
+        let archive = session.trajectory.path();
         self.session = None;
         self.archives.push(archive);
         result
@@ -431,8 +438,8 @@ impl DaemonCore {
     fn recovery_runtime(&self) -> Arc<RecoveryRuntime> {
         Arc::new(RecoveryRuntime {
             worker: self.config.worker.clone(),
-            trajectory_dir: self.config.trajectory_dir.clone(),
-            retention_policy: self.config.retention_policy,
+            recording_dir: self.config.recording_dir.clone(),
+            recording: self.config.recording,
             auto_reconnect: self.config.auto_reconnect,
             recovery_backoffs: self.config.recovery_backoffs.clone(),
             vault: Arc::clone(&self.vault),
@@ -526,7 +533,7 @@ impl DaemonCore {
         let pending_recovery = {
             let mut target = lock(&handle)?;
             self.refresh_target(&handle, &mut target);
-            if let Some(active) = &target.session {
+            if let Some(active) = &mut target.session {
                 if active.summary.user == request.user {
                     prefs = request.prefs(active.prefs);
                     tls_fingerprint = tls_fingerprint.or_else(|| active.tls_fingerprint.clone());
@@ -543,6 +550,8 @@ impl DaemonCore {
                         generation: active.summary.generation,
                     });
                 }
+                // Before recovery is cancelled, so a refusal leaves it running.
+                active.check_control("connection_close", caller)?;
             }
             if !valid_geometry(prefs.width, prefs.height) {
                 return Err(DaemonError::InvalidRequest("invalid desktop dimensions"));
@@ -650,11 +659,14 @@ impl DaemonCore {
             ConnectStage::FinalizingSession,
             "Session authenticated — initializing trajectory and first frame…",
         );
-        let mut trajectory = TrajectoryStore::with_broadcast(
-            self.config.trajectory_dir.as_deref(),
+        let trajectory = TrajectoryStore::create(
+            &self.config.recording_dir,
+            &request.target_id,
+            &request.user,
+            generation,
+            self.config.recording,
             target.events.clone(),
         )?;
-        trajectory.set_retention_policy(self.config.retention_policy);
         let summary = SessionSummary {
             provider: request.target_id.provider(),
             target_id: request.target_id,
@@ -665,8 +677,8 @@ impl DaemonCore {
             height,
             auth_status: "connected".to_owned(),
             companion_status: "unavailable".to_owned(),
-            port_forwards: Vec::new(),
             human_takeover: false,
+            recording: self.config.recording,
             disconnect_reason: None,
         };
         let mut session = Session {
@@ -728,11 +740,8 @@ impl DaemonCore {
         caller: Caller,
     ) -> Result<(), DaemonError> {
         let handle = self.target(target)?;
-        {
-            let target = lock(&handle)?;
-            if let Some(session) = &target.session {
-                session.check_control(caller)?;
-            }
+        if let Some(session) = &mut lock(&handle)?.session {
+            session.check_control("connection_close", caller)?;
         }
         Self::cancel_and_drain_recovery(&handle)?;
         lock(&handle)?.close_locked(caller)
@@ -898,110 +907,6 @@ impl DaemonCore {
         result
     }
 
-    pub fn port_forward_open(
-        &self,
-        target: &CanonicalTarget,
-        caller: Caller,
-        remote_port: u16,
-        local_port: Option<u16>,
-    ) -> Result<rdp_use_protocol::PortForwardSummary, DaemonError> {
-        if remote_port == 0 {
-            return Err(DaemonError::InvalidRequest("remotePort must be non-zero"));
-        }
-        let stream_id = {
-            let handle = self.target(target)?;
-            let mut target = lock(&handle)?;
-            self.refresh_target(&handle, &mut target);
-            let session = target.active()?;
-            session
-                .summary
-                .port_forwards
-                .iter()
-                .filter_map(|p| p.id.parse::<u64>().ok())
-                .max()
-                .unwrap_or(0)
-                + 1
-        };
-        let resp = self.dvc_call(
-            target,
-            caller,
-            rdp_use_protocol::dvc::DVC_CHANNEL_TUNNEL.to_owned(),
-            rdp_use_protocol::dvc::DvcOp::TunnelOpen {
-                stream_id,
-                guest_port: remote_port,
-            },
-            None,
-        )?;
-        if let rdp_use_protocol::dvc::DvcPayload::Error { message, .. } = resp.payload {
-            return Err(DaemonError::WorkerUnavailable(message));
-        }
-        let handle = self.target(target)?;
-        let mut target = lock(&handle)?;
-        let session = target.active()?;
-        let summary = rdp_use_protocol::PortForwardSummary {
-            id: stream_id.to_string(),
-            local_port: local_port.unwrap_or(remote_port),
-            remote_port,
-        };
-        session.summary.port_forwards.push(summary.clone());
-        let audit = Audit::new("port_forward_open", caller.label());
-        let _ = session.record(
-            &audit,
-            "opened",
-            &format!(
-                "opened loopback port forward {} -> 127.0.0.1:{}",
-                summary.id, summary.remote_port
-            ),
-            Detail::None,
-            TrajectoryCapture::None,
-        );
-        Ok(summary)
-    }
-
-    pub fn port_forward_list(
-        &self,
-        target: &CanonicalTarget,
-    ) -> Result<Vec<rdp_use_protocol::PortForwardSummary>, DaemonError> {
-        let handle = self.target(target)?;
-        let mut target = lock(&handle)?;
-        Ok(target.active()?.summary.port_forwards.clone())
-    }
-
-    pub fn port_forward_close(
-        &self,
-        target: &CanonicalTarget,
-        caller: Caller,
-        tunnel_id: String,
-    ) -> Result<bool, DaemonError> {
-        let parsed_id = tunnel_id
-            .parse::<u64>()
-            .map_err(|_| DaemonError::InvalidRequest("invalid numeric tunnelId"))?;
-        let _ = self.dvc_call(
-            target,
-            caller,
-            rdp_use_protocol::dvc::DVC_CHANNEL_TUNNEL.to_owned(),
-            rdp_use_protocol::dvc::DvcOp::TunnelClose {
-                stream_id: parsed_id,
-            },
-            None,
-        )?;
-        let handle = self.target(target)?;
-        let mut target = lock(&handle)?;
-        let session = target.active()?;
-        let before = session.summary.port_forwards.len();
-        session.summary.port_forwards.retain(|p| p.id != tunnel_id);
-        let removed = session.summary.port_forwards.len() < before;
-        let audit = Audit::new("port_forward_close", caller.label());
-        let _ = session.record(
-            &audit,
-            if removed { "closed" } else { "not_found" },
-            &format!("closed loopback port forward {tunnel_id}"),
-            Detail::None,
-            TrajectoryCapture::None,
-        );
-        Ok(removed)
-    }
-
     pub fn set_takeover(
         &self,
         target: &CanonicalTarget,
@@ -1041,11 +946,30 @@ impl DaemonCore {
     }
 
     pub fn trajectory_path(&self, target: &CanonicalTarget) -> Result<PathBuf, DaemonError> {
-        Ok(lock(&self.target(target)?)?
-            .active()?
-            .trajectory
-            .path()
-            .to_owned())
+        Ok(lock(&self.target(target)?)?.active()?.trajectory.path())
+    }
+
+    /// Every recording on this machine, including those from earlier daemon runs.
+    pub fn recordings(&self) -> Result<Vec<RecordingInfo>, DaemonError> {
+        Ok(trajectory::list(&self.config.recording_dir)?)
+    }
+
+    pub fn recording(&self, id: &str) -> Result<RecordingInfo, DaemonError> {
+        trajectory::info(&self.config.recording_dir, id)?.ok_or(DaemonError::RecordingNotFound)
+    }
+
+    pub fn recording_events(&self, id: &str) -> Result<Vec<TrajectoryEvent>, DaemonError> {
+        let info = self.recording(id)?;
+        Ok(trajectory::recording_events(
+            &self.config.recording_dir,
+            &info.recording_id,
+        )?)
+    }
+
+    /// The PNG behind the `frameRef` `<id>/<frame>`.
+    pub fn recording_frame(&self, id: &str, frame: &str) -> Result<Vec<u8>, DaemonError> {
+        trajectory::frame(&self.config.recording_dir, id, frame)?
+            .ok_or(DaemonError::RecordingNotFound)
     }
 
     pub fn subscribe(
@@ -1106,7 +1030,6 @@ fn handle_disconnect_with_runtime(
         return;
     }
     session.observations.clear();
-    session.summary.port_forwards.clear();
     session.summary.disconnect_reason = Some(cause.detail.clone());
 
     let should_recover =
@@ -1300,14 +1223,15 @@ fn run_recovery_loop(
                     worker.close();
                     return;
                 }
-                let trajectory = match TrajectoryStore::with_broadcast(
-                    runtime.trajectory_dir.as_deref(),
+                let trajectory = match TrajectoryStore::create(
+                    &runtime.recording_dir,
+                    &profile.target_id,
+                    &profile.user,
+                    next_generation,
+                    runtime.recording,
                     target.events.clone(),
                 ) {
-                    Ok(mut store) => {
-                        store.set_retention_policy(runtime.retention_policy);
-                        store
-                    }
+                    Ok(store) => store,
                     Err(error) => {
                         worker.close();
                         last_error = format!("trajectory storage failed: {error}");
@@ -1319,7 +1243,7 @@ fn run_recovery_loop(
                     .as_ref()
                     .is_some_and(|s| s.summary.human_takeover);
                 if let Some(old) = target.session.take() {
-                    target.archives.push(old.trajectory.path().to_owned());
+                    target.archives.push(old.trajectory.path());
                 }
                 target.generation = next_generation;
                 let summary = SessionSummary {
@@ -1332,8 +1256,8 @@ fn run_recovery_loop(
                     height,
                     auth_status: "connected".to_owned(),
                     companion_status: "unavailable".to_owned(),
-                    port_forwards: Vec::new(),
                     human_takeover: preserve_takeover,
+                    recording: runtime.recording,
                     disconnect_reason: None,
                 };
                 let audit = Audit::new("connection_open", "recovery");
@@ -1419,11 +1343,22 @@ struct Session {
 }
 
 impl Session {
-    fn check_control(&self, caller: Caller) -> Result<(), DaemonError> {
-        if self.summary.human_takeover && caller != Caller::LocalOperator {
-            return Err(DaemonError::HumanTakeover);
+    /// Turns away an agent action that would collide with the person who has taken
+    /// over, and records that it did.
+    fn check_control(&mut self, op: &'static str, caller: Caller) -> Result<(), DaemonError> {
+        if !self.summary.human_takeover || caller == Caller::LocalOperator {
+            return Ok(());
         }
-        Ok(())
+        if let Err(error) = self.record(
+            &Audit::new(op, caller.label()),
+            "refused",
+            "a person has taken over",
+            Detail::None,
+            TrajectoryCapture::None,
+        ) {
+            eprintln!("rdp-use-daemon: {error}");
+        }
+        Err(DaemonError::HumanTakeover)
     }
 
     fn unavailable_error(&self) -> DaemonError {
@@ -1550,24 +1485,39 @@ impl Session {
         }
         let Frame { width, height, .. } = frame;
         self.update_geometry(width, height);
-        let response =
-            match self
-                .observations
-                .capture(caller, self.summary.generation, request, frame, mode)
-            {
-                Ok(response) => response,
+        let frame_ref = if audit.is_some() && self.trajectory.is_full() {
+            match self.trajectory.store_frame(&frame) {
+                Ok(frame_ref) => Some(frame_ref),
                 Err(error) => return (Err(error.into()), None),
-            };
+            }
+        } else {
+            None
+        };
+        let response = match self.observations.capture(
+            caller,
+            self.summary.generation,
+            self.summary.human_takeover,
+            request,
+            frame,
+            mode,
+        ) {
+            Ok(response) => response,
+            Err(error) => return (Err(error.into()), None),
+        };
         if let Some(audit) = audit {
             let (outcome, capture) = if response.unchanged {
-                (
-                    "unchanged",
-                    TrajectoryCapture::Unchanged { frame_ref: None },
-                )
-            } else if response.baseline_reset {
-                ("baseline_reset", TrajectoryCapture::Withheld)
+                ("unchanged", TrajectoryCapture::Unchanged { frame_ref })
             } else {
-                ("captured", TrajectoryCapture::Withheld)
+                let outcome = if response.baseline_reset {
+                    "baseline_reset"
+                } else {
+                    "captured"
+                };
+                let capture = TrajectoryCapture::Available(TrajectoryPayload {
+                    frame_ref,
+                    ..Default::default()
+                });
+                (outcome, capture)
             };
             if let Err(error) = self.record(
                 &audit,
@@ -1591,7 +1541,7 @@ impl Session {
         Option<DisconnectCause>,
     ) {
         let audit = Audit::new("desktop_input", caller.label());
-        if let Err(error) = self.check_control(caller) {
+        if let Err(error) = self.check_control("desktop_input", caller) {
             return (Err(error), None);
         }
         if self.worker.is_none() {
@@ -1605,14 +1555,17 @@ impl Session {
             return (Err(DaemonError::StaleObservation), None);
         }
         // The worker does not have a resize notification. Check geometry before delivery.
-        let (width, height) = match self.worker_operation(|worker| {
+        let full = self.trajectory.is_full();
+        let (width, height, before) = match self.worker_operation(|worker| {
             let frame = worker.observe()?;
-            if !valid_geometry(frame.width, frame.height) {
+            let (width, height) = (frame.width, frame.height);
+            if !valid_geometry(width, height) {
                 return Err(WorkerError::Protocol);
             }
-            Ok((frame.width, frame.height))
+            let before = full.then(|| Frame::try_from(frame)).transpose()?;
+            Ok((width, height, before))
         }) {
-            Ok(size) => size,
+            Ok(observed) => observed,
             Err((error, cause)) => return (Err(error), cause),
         };
         self.update_geometry(width, height);
@@ -1636,7 +1589,10 @@ impl Session {
             _ => None,
         });
         let detail = click.map_or(Detail::None, Detail::Click);
-        let capture = self.input_capture(&request.actions);
+        let capture = match self.input_capture(&request.actions, before.as_ref()) {
+            Ok(capture) => capture,
+            Err(error) => return (Err(error), None),
+        };
         let result_capture = if matches!(&capture, TrajectoryCapture::Withheld) {
             TrajectoryCapture::Withheld
         } else {
@@ -1710,8 +1666,14 @@ impl Session {
         let req_id = request_id
             .filter(|id| !id.trim().is_empty())
             .unwrap_or_else(|| Uuid::new_v4().to_string());
-        let audit = Audit::new("companion_dvc", caller.label());
-        let summary = format!("companion DVC call on {channel}");
+        let audit = Audit::new(op.name(), caller.label());
+        if matches!(op, DvcOp::WindowActivate { .. })
+            && let Err(error) = self.check_control(audit.op, caller)
+        {
+            return (Err(error), None);
+        }
+        let summary = format!("companion operation on {channel}");
+        let recorded_request = self.trajectory.is_full().then(|| recorded_request(&op));
         let request = rdp_use_protocol::dvc::DvcRequest {
             version: rdp_use_protocol::dvc::DVC_PROTOCOL_VERSION,
             channel_epoch: 1,
@@ -1750,15 +1712,28 @@ impl Session {
             }
             rdp_use_protocol::dvc::DvcPayload::Error { .. } => "error",
         };
-        // Never retain raw command/file/terminal payloads under metadata-only policy.
-        let _ = self.record(
-            &audit,
-            outcome,
-            &summary,
-            Detail::None,
-            TrajectoryCapture::Withheld,
-        );
+        if is_idle_poll(&audit, caller, &response.payload) {
+            return (Ok(response), None);
+        }
+        let capture = recorded_request.map_or(TrajectoryCapture::Withheld, |request| {
+            TrajectoryCapture::Available(TrajectoryPayload {
+                request: Some(request),
+                response: Some(recorded_response(audit.op, &response.payload)),
+                ..Default::default()
+            })
+        });
+        let _ = self.record(&audit, outcome, &summary, Detail::None, capture);
         (Ok(response), None)
+    }
+
+    /// Withheld unless this is a full recording.
+    fn clipboard_capture(text: Option<String>) -> TrajectoryCapture {
+        text.map_or(TrajectoryCapture::Withheld, |text| {
+            TrajectoryCapture::Available(TrajectoryPayload {
+                clipboard_text: Some(text),
+                ..Default::default()
+            })
+        })
     }
 
     fn clipboard_read(
@@ -1769,6 +1744,9 @@ impl Session {
         Option<DisconnectCause>,
     ) {
         let audit = Audit::new("clipboard_read", caller.label());
+        if let Err(error) = self.check_control("clipboard_read", caller) {
+            return (Err(error), None);
+        }
         let (text, cached) = match self.worker_operation(Worker::clipboard_read) {
             Ok(read) => read,
             Err((error, cause)) => {
@@ -1782,14 +1760,8 @@ impl Session {
             ("completed", "guest")
         };
         let summary = format!("read {} clipboard bytes from {source}", text.len());
-        // Clipboard text is never retained, whatever the retention policy.
-        if let Err(error) = self.record(
-            &audit,
-            outcome,
-            &summary,
-            Detail::None,
-            TrajectoryCapture::Withheld,
-        ) {
+        let capture = Self::clipboard_capture(self.trajectory.is_full().then(|| text.clone()));
+        if let Err(error) = self.record(&audit, outcome, &summary, Detail::None, capture) {
             return (Err(error), None);
         }
         (Ok(ClipboardReadResponse { text, cached }), None)
@@ -1804,7 +1776,7 @@ impl Session {
         Option<DisconnectCause>,
     ) {
         let audit = Audit::new("clipboard_write", caller.label());
-        if let Err(error) = self.check_control(caller) {
+        if let Err(error) = self.check_control("clipboard_write", caller) {
             return (Err(error), None);
         }
         if text.len() > MAX_CLIPBOARD_BYTES || json_string_len(&text) > CLIPBOARD_IPC_TEXT_BUDGET {
@@ -1823,6 +1795,7 @@ impl Session {
                 None,
             );
         }
+        let capture = Self::clipboard_capture(self.trajectory.is_full().then(|| text.clone()));
         let (announced, bytes) = match self.worker_operation(|worker| worker.clipboard_write(text))
         {
             Ok(written) => written,
@@ -1838,7 +1811,7 @@ impl Session {
             if announced { "completed" } else { "unknown" },
             &summary,
             Detail::None,
-            TrajectoryCapture::Withheld,
+            capture,
         ) {
             eprintln!("rdp-use-daemon: {error}");
         }
@@ -1859,23 +1832,27 @@ impl Session {
         }
     }
 
-    fn input_capture(&self, actions: &[InputAction]) -> TrajectoryCapture {
-        let mut typed = actions.iter().filter_map(|action| match action {
-            InputAction::Type { text } => Some(text),
-            _ => None,
-        });
-        if self.trajectory.retention_policy() == RetentionPolicy::ApprovedPayloads {
-            let typed_text: Vec<_> = typed.cloned().collect();
-            if !typed_text.is_empty() {
-                return TrajectoryCapture::Available(TrajectoryPayload {
-                    typed_text,
-                    ..Default::default()
-                });
-            }
-        } else if typed.next().is_some() {
-            return TrajectoryCapture::Withheld;
+    /// `before` is the desktop just before delivery, present in a full recording.
+    fn input_capture(
+        &self,
+        actions: &[InputAction],
+        before: Option<&Frame>,
+    ) -> Result<TrajectoryCapture, DaemonError> {
+        if let Some(before) = before {
+            return Ok(TrajectoryCapture::Available(TrajectoryPayload {
+                frame_ref: Some(self.trajectory.store_frame(before)?),
+                actions: actions.to_vec(),
+                ..Default::default()
+            }));
         }
-        TrajectoryCapture::None
+        let typed = actions
+            .iter()
+            .any(|action| matches!(action, InputAction::Type { .. }));
+        Ok(if typed {
+            TrajectoryCapture::Withheld
+        } else {
+            TrajectoryCapture::None
+        })
     }
 
     fn record(
@@ -1913,6 +1890,43 @@ impl Session {
         self.trajectory.append(metadata, capture)?;
         Ok(())
     }
+}
+
+/// A terminal read that found nothing new, or the viewer refreshing its list, is
+/// polling rather than a step.
+fn is_idle_poll(audit: &Audit, caller: Caller, payload: &DvcPayload) -> bool {
+    let DvcPayload::Ok { result } = payload else {
+        return false;
+    };
+    match audit.op {
+        "terminal_read" => result["data"] == "" && result["closed"] != true,
+        "terminal_list" => caller == Caller::LocalOperator,
+        _ => false,
+    }
+}
+
+/// The operation as a full recording keeps it: without environment values, which
+/// often hold tokens, and without file contents.
+fn recorded_request(op: &DvcOp) -> serde_json::Value {
+    let mut request = serde_json::to_value(op).unwrap_or_default();
+    if let DvcOp::CommandRun { env, .. } = op {
+        request["env"] = env.keys().map(String::as_str).collect();
+    }
+    if let Some(request) = request.as_object_mut() {
+        request.remove("dataBase64");
+    }
+    request
+}
+
+fn recorded_response(op: &str, payload: &DvcPayload) -> serde_json::Value {
+    let mut response = serde_json::to_value(payload).unwrap_or_default();
+    if let Some(result) = response.get_mut("result").and_then(|v| v.as_object_mut()) {
+        result.remove("dataBase64");
+        if op == "file_read" {
+            result.remove("data");
+        }
+    }
+    response
 }
 
 /// Bytes serde_json uses to encode `text` as a JSON string.

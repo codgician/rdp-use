@@ -7,31 +7,33 @@ use std::{
 };
 
 use rdp_use_daemon::{
-    DaemonConfig, DaemonCore,
+    Caller, DaemonConfig, DaemonCore,
     eval::{
         EVAL_SCHEMA_VERSION, EvalOptions, EvalRunSummary, diff_runs, list_scenarios, run_scenario,
     },
     mcp::{
-        DaemonClient, DaemonStateFile, McpConfig, default_state_dir, run_stdio_server,
+        ClientConfig, DaemonClient, DaemonStateFile, default_state_dir, run_stdio_server,
         write_daemon_state,
     },
     server::{AgentAccess, AuthLoginScope, ServerConfig, serve},
 };
+use rdp_use_protocol::RecordingDetail;
 use serde_json::json;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
 const USAGE: &str = "\
 Usage:
-  rdp-use daemon [--listen LOOPBACK:PORT] [--worker-bin PATH] [--worker-backend mock|freerdp] [--worker-arg ARG]... [--trajectory-dir PATH] [--vault-path PATH] [--viewer-dir PATH] [--state-dir PATH]
-  rdp-use mcp [--daemon-url URL] [--token TOKEN] [--state-dir PATH] [--no-autostart]
+  rdp-use daemon [--listen LOOPBACK:PORT] [--worker-bin PATH] [--worker-backend mock|freerdp] [--worker-arg ARG]... [--recording metadata|full] [--recording-dir PATH] [--vault-path PATH] [--viewer-dir PATH] [--state-dir PATH]
+  rdp-use mcp [--daemon-url URL] [--token AGENT_TOKEN] [--state-dir PATH] [--no-autostart]
   rdp-use auth status [--scope all|rdp|devcenter] [--daemon-url URL] [--token TOKEN] [--state-dir PATH]
   rdp-use auth login --tenant TENANT_ID [--login-hint EMAIL] [--scope all|rdp|devcenter] [--daemon-url URL] [--token TOKEN] [--state-dir PATH]
   rdp-use auth import --tenant TENANT_ID [--scope rdp|devcenter] [--daemon-url URL] [--token TOKEN] [--state-dir PATH]
   rdp-use eval list
-  rdp-use eval run --scenario NAME --target CANONICAL_TARGET [--guest-scratch-dir DIR] [--open --user USER] [--out PATH] [--baseline PATH] [--daemon-url URL] [--token TOKEN] [--state-dir PATH] [--no-autostart]
+  rdp-use eval run --scenario NAME --target CANONICAL_TARGET [--guest-scratch-dir DIR] [--open --user USER] [--out PATH] [--baseline PATH] [--daemon-url URL] [--token AGENT_TOKEN] [--state-dir PATH] [--no-autostart]
   rdp-use eval diff BASELINE_JSON CANDIDATE_JSON
 
+A full recording keeps screenshots, typed text, clipboard, commands, and their output on this machine; the default keeps metadata only.
 Auth login and status default to --scope all; auth import defaults to --scope rdp.
 Eval run exits non-zero when the scenario fails or, with --baseline, regresses; eval diff exits non-zero on regressions.";
 #[tokio::main]
@@ -65,8 +67,14 @@ async fn run_daemon(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::
         .unwrap_or_else(|_| "127.0.0.1:7312".to_owned())
         .parse()?;
     let mut state_dir = default_state_dir();
+    let mut recording_dir = env::var_os("RDP_USE_RECORDING_DIR")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
     let mut daemon = DaemonConfig {
-        trajectory_dir: env::var_os("RDP_USE_TRAJECTORY_DIR").map(PathBuf::from),
+        recording: match env::var("RDP_USE_RECORDING") {
+            Ok(detail) if !detail.is_empty() => detail.parse()?,
+            _ => RecordingDetail::default(),
+        },
         vault_path: env::var_os("RDP_USE_VAULT_PATH")
             .map(PathBuf::from)
             .or_else(|| Some(state_dir.join("rdp-vault.json")))
@@ -102,9 +110,16 @@ async fn run_daemon(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::
                 .worker
                 .args
                 .push(iter.next().ok_or("--worker-arg needs a value")?),
-            Some("--trajectory-dir") => {
-                daemon.trajectory_dir = Some(PathBuf::from(
-                    iter.next().ok_or("--trajectory-dir needs a path")?,
+            Some("--recording") => {
+                daemon.recording = iter
+                    .next()
+                    .and_then(|value| value.into_string().ok())
+                    .ok_or("--recording needs 'metadata' or 'full'")?
+                    .parse()?;
+            }
+            Some("--recording-dir") => {
+                recording_dir = Some(PathBuf::from(
+                    iter.next().ok_or("--recording-dir needs a path")?,
                 ))
             }
             Some("--vault-path") => {
@@ -132,6 +147,7 @@ async fn run_daemon(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::
         }
     }
 
+    daemon.recording_dir = recording_dir.unwrap_or_else(|| state_dir.join("recordings"));
     if let Some(backend) = worker_backend.or_else(|| env::var_os("RDP_USE_WORKER_BACKEND")) {
         if !matches!(backend.to_str(), Some("mock" | "freerdp")) {
             return Err("worker backend must be mock or freerdp".into());
@@ -148,24 +164,29 @@ async fn run_daemon(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::
         )
         .into());
     }
-    let agent = if let Ok(token) = env::var("RDP_USE_AGENT_TOKEN") {
-        let targets = env::var("RDP_USE_AGENT_TARGETS")?;
-        let targets = targets
-            .split(',')
-            .map(str::parse)
-            .collect::<Result<_, _>>()?;
-        Some(AgentAccess { token, targets })
-    } else {
-        None
+    let agent_targets = match env::var("RDP_USE_AGENT_TARGETS") {
+        Ok(targets) if !targets.is_empty() => Some(
+            targets
+                .split(',')
+                .map(str::parse)
+                .collect::<Result<_, _>>()?,
+        ),
+        _ => None,
     };
-
-    let token = env::var("RDP_USE_TOKEN")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+    let token = |variable| {
+        env::var(variable)
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| Uuid::new_v4().simple().to_string())
+    };
+    let operator_token = token("RDP_USE_TOKEN");
+    let agent_token = token("RDP_USE_AGENT_TOKEN");
     let server = ServerConfig {
-        token: Some(token.clone()),
-        agent,
+        token: Some(operator_token.clone()),
+        agent: Some(AgentAccess {
+            token: agent_token.clone(),
+            targets: agent_targets,
+        }),
         viewer_dir,
     };
     let listener = TcpListener::bind(listen).await?;
@@ -175,11 +196,18 @@ async fn run_daemon(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::
         &state_dir,
         &DaemonStateFile {
             url: url.clone(),
-            token,
+            operator_token,
+            agent_token,
             pid: std::process::id(),
         },
     ) {
         eprintln!("rdp-use: warning: could not write daemon state file: {err}");
+    }
+    if daemon.recording == RecordingDetail::Full {
+        eprintln!(
+            "rdp-use: full recording: screenshots, typed text, clipboard, commands, and output are kept in {}",
+            daemon.recording_dir.display()
+        );
     }
     eprintln!("rdp-use daemon listening on {url}");
     serve(listener, Arc::new(DaemonCore::new(daemon)), server).await?;
@@ -187,15 +215,7 @@ async fn run_daemon(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::
 }
 
 async fn run_mcp(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
-    let mut config = McpConfig {
-        daemon_url: env::var("RDP_USE_DAEMON_URL")
-            .ok()
-            .filter(|v| !v.is_empty()),
-        token: env::var("RDP_USE_TOKEN").ok().filter(|v| !v.is_empty()),
-        state_dir: default_state_dir(),
-        autostart: true,
-        extra_daemon_args: Vec::new(),
-    };
+    let mut config = ClientConfig::from_env(Caller::Agent);
     let mut iter = raw_args.iter().cloned();
     while let Some(arg) = iter.next() {
         match arg.to_str() {
@@ -235,15 +255,7 @@ async fn run_auth(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::er
         .first()
         .and_then(|s| s.to_str())
         .ok_or_else(|| format!("auth requires 'status', 'login', or 'import'\n{USAGE}"))?;
-    let mut config = McpConfig {
-        daemon_url: env::var("RDP_USE_DAEMON_URL")
-            .ok()
-            .filter(|v| !v.is_empty()),
-        token: env::var("RDP_USE_TOKEN").ok().filter(|v| !v.is_empty()),
-        state_dir: default_state_dir(),
-        autostart: true,
-        extra_daemon_args: Vec::new(),
-    };
+    let mut config = ClientConfig::from_env(Caller::LocalOperator);
     let mut tenant: Option<String> = None;
     let mut scope = if sub == "import" {
         AuthLoginScope::Rdp
@@ -403,15 +415,8 @@ async fn run_eval(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::er
 async fn run_eval_scenario(
     raw_args: &[std::ffi::OsString],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut config = McpConfig {
-        daemon_url: env::var("RDP_USE_DAEMON_URL")
-            .ok()
-            .filter(|v| !v.is_empty()),
-        token: env::var("RDP_USE_TOKEN").ok().filter(|v| !v.is_empty()),
-        state_dir: default_state_dir(),
-        autostart: true,
-        extra_daemon_args: Vec::new(),
-    };
+    // Scenarios stand in for an agent, so they run with an agent's identity.
+    let mut config = ClientConfig::from_env(Caller::Agent);
     let mut scenario = None;
     let mut target = None;
     let mut options = EvalOptions::default();

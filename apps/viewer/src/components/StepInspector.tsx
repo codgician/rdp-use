@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { CheckmarkRegular, CopyRegular } from "@fluentui/react-icons";
 import ui from "../styles/primitives.module.css";
-import { eventFrameRef, eventUiaNodes, stepKey } from "../types";
+import { callerName, eventContent, eventFrameRef, eventUiaNodes, stepKey } from "../types";
 import type { TrajectoryEvent, UiaNode } from "../types";
 import styles from "./StepInspector.module.css";
 
@@ -25,7 +25,7 @@ function outcomeTone(outcome: string): "ok" | "warn" | "error" {
   if (lower.includes("error") || lower.includes("fail") || lower.includes("reject") || lower.includes("deny")) {
     return "error";
   }
-  if (lower.includes("block") || lower.includes("warn") || lower.includes("interrupt") || lower.includes("cancel")) {
+  if (["block", "refused", "warn", "interrupt", "cancel"].some((word) => lower.includes(word))) {
     return "warn";
   }
   return "ok";
@@ -90,6 +90,7 @@ export const StepInspector = memo(function StepInspector({
   const selectedKey = step && stepKey(step);
   const frameRef = eventFrameRef(step);
   const uiaNodes = eventUiaNodes(step);
+  const content = eventContent(step);
   const statusTone = status === "Live" ? "ok" : status === "Disconnected" ? "warn" : "neutral";
   const stepTone = step ? outcomeTone(step.outcome) : "ok";
 
@@ -146,7 +147,9 @@ export const StepInspector = memo(function StepInspector({
                       <span className={styles.stepOp} data-testid="trajectory-op">
                         {event.op.replaceAll("_", " ")}
                       </span>
-                      {event.summary && <span className={styles.stepSummary}>{event.summary}</span>}
+                      <span className={styles.stepSummary}>
+                        {callerName(event.caller)}{event.summary && ` · ${event.summary}`}
+                      </span>
                     </span>
                     <span className={`${styles.stepDuration} ${ui.mono}`}>{event.durationMs} ms</span>
                   </button>
@@ -216,7 +219,7 @@ export const StepInspector = memo(function StepInspector({
               <span className={ui.sectionLabel}>Context</span>
               <dl className={styles.kvGrid}>
                 <dt className={styles.kvTerm}>Caller</dt>
-                <dd className={styles.kvValue}>{step.caller}</dd>
+                <dd className={styles.kvValue}>{callerName(step.caller)}</dd>
                 <dt className={styles.kvTerm}>Generation</dt>
                 <dd className={`${styles.kvValue} ${ui.mono}`}>gen {step.generation}</dd>
                 <dt className={styles.kvTerm}>Operation</dt>
@@ -228,7 +231,7 @@ export const StepInspector = memo(function StepInspector({
             <section className={styles.contextCard} aria-label="UI Automation">
               <span className={ui.sectionLabel}>UI Automation</span>
               {step.payloadStatus === "withheld" ? (
-                <p className={ui.muted}>Withheld by default metadata-only retention policy.</p>
+                <p className={ui.muted}>Not kept: this recording keeps metadata only.</p>
               ) : uiaNodes?.length ? (
                 <>
                   <p className={ui.muted}>Select an element to highlight its recorded bounds on the desktop.</p>
@@ -242,7 +245,15 @@ export const StepInspector = memo(function StepInspector({
               )}
             </section>
 
-            {/* 5. Progressive disclosure for raw technical identifiers */}
+            {/* 5. Typed text, clipboard, commands, and output kept by a full recording */}
+            {content && (
+              <details className={styles.disclosure}>
+                <summary className={styles.disclosureSummary}>Recorded content</summary>
+                <pre className={`${styles.recorded} ${ui.mono}`} data-testid="recorded-content">{content}</pre>
+              </details>
+            )}
+
+            {/* 6. Progressive disclosure for raw technical identifiers */}
             <details className={styles.disclosure}>
               <summary className={styles.disclosureSummary}>Technical identifiers</summary>
               <div className={styles.disclosureBody}>
@@ -299,9 +310,6 @@ function UiaTree({ nodes, selectedId, onSelect }: UiaTreeProps) {
             <span className={`${styles.uiaRole} ${ui.mono}`}>{node.role}</span>
             <span className={styles.uiaName}>{node.name || "Unnamed element"}</span>
           </button>
-          {node.children?.length ? (
-            <UiaTree nodes={node.children} selectedId={selectedId} onSelect={onSelect} />
-          ) : null}
         </li>
       ))}
     </ul>

@@ -2,7 +2,7 @@
 date: 2026-12-11
 principles: [ground-truth-fidelity, explicit-authority, evidence-driven-evolution]
 facts: [avd-graphics-dirty-regions, avd-resize-reflow, avd-reduced-effects, win32-ordinary-input-secure-desktop, guest-edge-headed-cloudap-sso]
-specs: [desktop-observe-and-input, desktop-windows-uia-and-clipboard, guest-files-and-loopback-forwarding]
+specs: [desktop-observe-and-input, desktop-windows-uia-and-clipboard, guest-files]
 depends: [session-event-trajectory-store]
 ---
 
@@ -49,5 +49,6 @@ without a demonstrated need.
 **Reopen if.** Matched live evaluations show repeatable task failures that
 physical input and pixel or UIA observation cannot address.
 
-**Unverified.** Demonstrate loopback isolation, session teardown, and guest
-readback on the live path before relying on it.
+**Unverified.** Port forwarding is not offered yet: the guest side exists, but
+nothing listens on the host. Once it does, demonstrate loopback isolation,
+session teardown, and guest readback on the live path before relying on it.

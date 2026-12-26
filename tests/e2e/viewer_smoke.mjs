@@ -208,13 +208,13 @@ try {
   const inputLog = join(scratch, 'input.jsonl');
   const env = { ...process.env };
   for (const name of ['RDP_USE_LISTEN', 'RDP_USE_TOKEN', 'RDP_USE_AGENT_TOKEN', 'RDP_USE_AGENT_TARGETS',
-    'RDP_USE_TRAJECTORY_DIR', 'RDP_USE_BOOTSTRAP_DRIVE_DIR']) delete env[name];
+    'RDP_USE_RECORDING', 'RDP_USE_RECORDING_DIR', 'RDP_USE_BOOTSTRAP_DRIVE_DIR']) delete env[name];
   children.push(startChild('daemon', daemonBin, [
     'daemon', '--listen', '127.0.0.1:0', '--worker-bin', workerBin, '--worker-backend', 'mock',
     '--worker-arg', '--input-log', '--worker-arg', inputLog, '--viewer-dir', viewerDir,
-    '--state-dir', stateDir, '--vault-path', join(scratch, 'vault.json'),
+    '--state-dir', stateDir, '--vault-path', join(scratch, 'vault.json'), '--recording', 'full',
   ], env));
-  const { url, token } = await waitFor('daemon.json', () => {
+  const { url, operatorToken: token } = await waitFor('daemon.json', () => {
     try {
       return JSON.parse(readFileSync(join(stateDir, 'daemon.json'), 'utf8'));
     } catch (error) {
@@ -401,6 +401,21 @@ try {
     const detail = document.querySelector('[data-testid="step-detail"]');
     return Boolean(detail?.checkVisibility() && detail.textContent.includes('desktop_input'));
   }));
+  await click('[data-testid="step-detail"] summary', 'Recorded content');
+  const recorded = await waitFor('the recorded click', () => evaluate(() => {
+    const content = document.querySelector('[data-testid="recorded-content"]');
+    return content?.checkVisibility() && content.textContent;
+  }));
+  if (JSON.parse(recorded).actions?.[0]?.type !== 'click') {
+    throw new Error(`Step detail did not show the recorded click: ${recorded}`);
+  }
+  const summaries = await evaluate(() =>
+    [...document.querySelectorAll('[data-testid="trajectory-list"] button')]
+      .filter((step) => step.querySelector('[data-testid="trajectory-op"]')?.textContent.trim() === 'desktop input')
+      .map((step) => step.textContent));
+  if (!summaries.length || !summaries.every((text) => text.includes('Human ·'))) {
+    throw new Error(`Steps did not say who caused them: ${JSON.stringify(summaries)}`);
+  }
   await auditDesignInvariants('active-session-and-step-detail-dark');
   // Toggle theme to Light and verify WCAG AA contrast in Light mode too.
   await evaluate(() => {
@@ -463,20 +478,12 @@ try {
     document.querySelector('[data-testid="terminal-input"]')?.disabled === true));
   console.log('PASS: Terminals panel created a ConPTY, took the Human writer grant, echoed input, and passed WCAG AA');
 
-  await click('[data-testid="workbench-tab"]', 'Port Forwards');
-  await waitFor('the empty Port Forwards panel', () => evaluate(() => {
-    const panel = document.querySelector('[data-testid="forwards-panel"]');
-    return Boolean(panel?.checkVisibility() && panel.querySelector('#forward-remote-port')?.checkVisibility() &&
-      panel.querySelector('#forward-local-port')?.checkVisibility() &&
-      [...panel.querySelectorAll('[data-testid="forwards-empty"]')]
-        .some((element) => element.textContent.trim().startsWith('No loopback port forwards are active')));
-  }));
-  await auditBothThemes('port-forwards-panel');
-  console.log('PASS: Port Forwards panel rendered its empty state and loopback form with WCAG AA');
-
   await click('[data-testid="takeover-toggle"]', 'Release takeover');
   await waitFor('takeover to release', () => evaluate(() => Boolean(document.querySelector('[data-testid="screen-frame"][data-interactive="false"]'))));
   await click('[data-testid="workbench-tab"]', 'Sessions');
+  await waitFor('the full recording notice', () => evaluate(() =>
+    document.querySelector('[data-testid="session-list"]')?.textContent.includes('recording everything')));
+  await auditBothThemes('sessions-panel');
   await click('[data-testid="session-list"] button', 'Close session');
   // Closing the desktop tab can switch Dockview away from Sessions.
   await waitFor('the desktop to return to onboarding', () => evaluate(() =>

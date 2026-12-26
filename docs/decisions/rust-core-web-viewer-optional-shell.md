@@ -12,7 +12,10 @@ host and Windows companion. Bundle the viewer and companion assets in the host
 binary and serve the Web Viewer SPA from it. Keep the transport worker separate.
 
 The optional native desktop shell (`rdp-use-desktop`, a Rust `tao` + `wry`
-binary) hosts the same viewer in the platform WebView. It adds in-process FIDO2
+binary) hosts the same viewer in the platform WebView: WebKitGTK on Linux,
+WebView2 on Windows, and WKWebView on macOS. Build shell features only on what
+all three can support, and state any limit the operating system sets. The shell
+adds in-process FIDO2
 sign-in with redirect capture. While the takeover-armed desktop canvas has
 focus, the shell also forwards keyboard shortcuts to the guest. On every
 platform, it forwards WebView shortcuts such as `Ctrl+W`, `Ctrl+R`,

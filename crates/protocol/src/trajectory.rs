@@ -1,14 +1,29 @@
+use std::str::FromStr;
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{CanonicalTarget, InputPath, Rect};
+use crate::{CanonicalTarget, InputAction, InputPath, Rect};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// How much a recording keeps. No setting keeps sign-in credentials or tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-pub enum RetentionPolicy {
+pub enum RecordingDetail {
     #[default]
-    MetadataOnly,
-    ApprovedPayloads,
+    Metadata,
+    Full,
+}
+
+impl FromStr for RecordingDetail {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "metadata" => Ok(Self::Metadata),
+            "full" => Ok(Self::Full),
+            _ => Err("recording detail must be 'metadata' or 'full'"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -59,23 +74,28 @@ pub struct TrajectoryMetadata {
     pub crop: Option<Rect>,
 }
 
-/// Sensitive capture material; it does not become part of an event unless approved.
+/// Sensitive content; it becomes part of an event only in a full recording.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TrajectoryPayload {
+    /// Full-desktop screenshot at this step, as `<recordingId>/<frame>`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub frame_ref: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "unknown")]
-    pub uia: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub typed_text: Vec<String>,
+    #[ts(as = "Option<Vec<InputAction>>", optional)]
+    pub actions: Vec<InputAction>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub clipboard_text: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub command_args: Vec<String>,
+    /// Companion operation, without file contents or environment values.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "unknown")]
+    pub request: Option<serde_json::Value>,
+    /// The companion's answer, without file contents.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "unknown")]
+    pub response: Option<serde_json::Value>,
 }
 
 pub enum TrajectoryCapture {
@@ -112,21 +132,19 @@ pub struct TrajectoryEvent {
 impl TrajectoryEvent {
     pub fn new(
         metadata: TrajectoryMetadata,
-        policy: RetentionPolicy,
+        detail: RecordingDetail,
         capture: TrajectoryCapture,
     ) -> Self {
         let content = match capture {
             TrajectoryCapture::None => EventContent::MetadataOnly,
-            TrajectoryCapture::Available(payload)
-                if policy == RetentionPolicy::ApprovedPayloads =>
-            {
+            TrajectoryCapture::Available(payload) if detail == RecordingDetail::Full => {
                 EventContent::Retained { payload }
             }
             TrajectoryCapture::Available(_) | TrajectoryCapture::Withheld => EventContent::Withheld,
             TrajectoryCapture::Unchanged { frame_ref } => EventContent::Unchanged {
-                frame_ref: match policy {
-                    RetentionPolicy::MetadataOnly => None,
-                    RetentionPolicy::ApprovedPayloads => frame_ref,
+                frame_ref: match detail {
+                    RecordingDetail::Metadata => None,
+                    RecordingDetail::Full => frame_ref,
                 },
             },
         };

@@ -5,29 +5,69 @@ use std::{
     time::{Duration, Instant},
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+use crate::Caller;
+
 const PROTOCOL_VERSION: &str = "2025-03-26";
 const SERVER_NAME: &str = "rdp-use";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Events `recording_read` returns when the caller sets no `limit`.
+const RECORDING_PAGE: u64 = 100;
 
+/// Lets local clients find the daemon. The person and the agent get different
+/// tokens, because the token is how the daemon tells them apart.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DaemonStateFile {
     pub url: String,
-    pub token: String,
+    pub operator_token: String,
+    pub agent_token: String,
     pub pid: u32,
 }
 
+impl DaemonStateFile {
+    fn into_token(self, caller: Caller) -> String {
+        match caller {
+            Caller::LocalOperator => self.operator_token,
+            Caller::Agent => self.agent_token,
+        }
+    }
+}
+
+/// The environment variable that carries this caller's token.
+fn token_variable(caller: Caller) -> &'static str {
+    match caller {
+        Caller::LocalOperator => "RDP_USE_TOKEN",
+        Caller::Agent => "RDP_USE_AGENT_TOKEN",
+    }
+}
+
 #[derive(Debug, Clone)]
-pub struct McpConfig {
+pub struct ClientConfig {
+    /// Whom this client acts for.
+    pub caller: Caller,
     pub daemon_url: Option<String>,
     pub token: Option<String>,
     pub state_dir: PathBuf,
     pub autostart: bool,
-    pub extra_daemon_args: Vec<String>,
+}
+
+impl ClientConfig {
+    pub fn from_env(caller: Caller) -> Self {
+        let variable = |name| env::var(name).ok().filter(|value| !value.is_empty());
+        Self {
+            caller,
+            daemon_url: variable("RDP_USE_DAEMON_URL"),
+            token: variable(token_variable(caller)),
+            state_dir: default_state_dir(),
+            autostart: true,
+        }
+    }
 }
 
 pub fn default_state_dir() -> PathBuf {
@@ -95,7 +135,13 @@ impl DaemonClient {
         })
     }
 
-    pub async fn connect_or_start(config: &McpConfig) -> Result<Self, String> {
+    pub async fn connect_or_start(config: &ClientConfig) -> Result<Self, String> {
+        let token_for = |state: DaemonStateFile| {
+            config
+                .token
+                .clone()
+                .unwrap_or_else(|| state.into_token(config.caller))
+        };
         let probe_http = Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(2))
@@ -106,9 +152,12 @@ impl DaemonClient {
             let token = config
                 .token
                 .clone()
-                .or_else(|| read_daemon_state(&config.state_dir).map(|s| s.token))
+                .or_else(|| read_daemon_state(&config.state_dir).map(token_for))
                 .ok_or_else(|| {
-                    "missing daemon bearer token (pass --token or set RDP_USE_TOKEN)".to_owned()
+                    format!(
+                        "missing daemon bearer token (pass --token or set {})",
+                        token_variable(config.caller)
+                    )
                 })?;
             let client = Self::new(url.clone(), token)?;
             client.ping(&probe_http).await?;
@@ -116,8 +165,7 @@ impl DaemonClient {
         }
 
         if let Some(saved) = read_daemon_state(&config.state_dir) {
-            let token = config.token.clone().unwrap_or(saved.token);
-            let client = Self::new(saved.url, token)?;
+            let client = Self::new(saved.url.clone(), token_for(saved))?;
             if client.ping(&probe_http).await.is_ok() {
                 return Ok(client);
             }
@@ -139,11 +187,8 @@ impl DaemonClient {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        for arg in &config.extra_daemon_args {
-            cmd.arg(arg);
-        }
         if let Some(token) = &config.token {
-            cmd.env("RDP_USE_TOKEN", token);
+            cmd.env(token_variable(config.caller), token);
         }
         cmd.spawn()
             .map_err(|e| format!("failed to auto-start rdp-use daemon: {e}"))?;
@@ -151,8 +196,7 @@ impl DaemonClient {
         let deadline = Instant::now() + Duration::from_secs(6);
         while Instant::now() < deadline {
             if let Some(saved) = read_daemon_state(&config.state_dir) {
-                let token = config.token.clone().unwrap_or(saved.token);
-                let client = Self::new(saved.url, token)?;
+                let client = Self::new(saved.url.clone(), token_for(saved))?;
                 if client.ping(&probe_http).await.is_ok() {
                     return Ok(client);
                 }
@@ -199,15 +243,24 @@ impl DaemonClient {
         decode_response(resp).await
     }
 
-    pub async fn delete_json(&self, path: &str) -> Result<Value, String> {
+    pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, String> {
         let resp = self
             .http
-            .delete(format!("{}/api/v1{path}", self.base_url))
+            .get(format!("{}/api/v1{path}", self.base_url))
             .bearer_auth(&self.token)
             .send()
             .await
             .map_err(|e| format!("daemon request failed: {e}"))?;
-        decode_response(resp).await
+        if !resp.status().is_success() {
+            return Err(decode_response(resp)
+                .await
+                .map_or_else(|e| e, |v| v.to_string()));
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("failed reading daemon response: {e}"))?;
+        Ok(bytes.into())
     }
 }
 
@@ -352,16 +405,44 @@ fn tool_text(value: &Value) -> Value {
     })
 }
 
+/// The daemon takes credentials as one `directAuth` object; the tool takes them flat,
+/// with the sign-in name given once as `user`.
+fn session_open_body(mut args: Value) -> Result<Value, &'static str> {
+    let body = args
+        .as_object_mut()
+        .ok_or("session_open arguments must be an object")?;
+    let domain = body.remove("domain");
+    let Some(password) = body.remove("password") else {
+        return if domain.is_some() {
+            Err("domain needs a password")
+        } else {
+            Ok(args)
+        };
+    };
+    let mut auth = json!({ "username": body.get("user"), "password": password });
+    if let Some(domain) = domain {
+        auth["domain"] = domain;
+    }
+    body.insert("directAuth".to_owned(), auth);
+    Ok(args)
+}
+
 async fn dispatch_tool(client: &DaemonClient, name: &str, args: Value) -> Value {
     match name {
         "session_list" => match client.get_json("/sessions").await {
             Ok(v) => tool_text(&v),
             Err(e) => tool_error(e),
         },
-        "session_open" => match client.post_json("/sessions/open", &args).await {
-            Ok(v) => tool_text(&v),
-            Err(e) => tool_error(e),
-        },
+        "session_open" => {
+            let body = match session_open_body(args) {
+                Ok(body) => body,
+                Err(e) => return tool_error(e),
+            };
+            match client.post_json("/sessions/open", &body).await {
+                Ok(v) => tool_text(&v),
+                Err(e) => tool_error(e),
+            }
+        }
         "session_close" => {
             let Some(target) = args.get("targetId").and_then(Value::as_str) else {
                 return tool_error("missing required argument: targetId");
@@ -438,6 +519,56 @@ async fn dispatch_tool(client: &DaemonClient, name: &str, args: Value) -> Value 
                 .await
             {
                 Ok(v) => tool_text(&v),
+                Err(e) => tool_error(e),
+            }
+        }
+        "recording_list" => match client.get_json("/recordings").await {
+            Ok(v) => tool_text(&v),
+            Err(e) => tool_error(e),
+        },
+        "recording_read" => {
+            let Some(id) = args.get("recordingId").and_then(Value::as_str) else {
+                return tool_error("missing required argument: recordingId");
+            };
+            let after = args.get("afterSeq").and_then(Value::as_u64).unwrap_or(0);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(RECORDING_PAGE);
+            match client
+                .get_json(&format!(
+                    "/recordings/{}/events?afterSeq={after}&limit={limit}",
+                    encode_target(id)
+                ))
+                .await
+            {
+                Ok(v) => tool_text(&v),
+                Err(e) => tool_error(e),
+            }
+        }
+        "recording_frame" => {
+            let Some((id, frame)) = args
+                .get("frameRef")
+                .and_then(Value::as_str)
+                .and_then(|frame_ref| frame_ref.split_once('/'))
+            else {
+                return tool_error("frameRef must be the value of a recorded event's frameRef");
+            };
+            match client
+                .get_bytes(&format!(
+                    "/recordings/{}/frames/{}",
+                    encode_target(id),
+                    encode_target(frame)
+                ))
+                .await
+            {
+                Ok(png) => json!({
+                    "content": [{
+                        "type": "image",
+                        "mimeType": "image/png",
+                        "data": STANDARD.encode(png)
+                    }]
+                }),
                 Err(e) => tool_error(e),
             }
         }
@@ -530,56 +661,6 @@ async fn dispatch_tool(client: &DaemonClient, name: &str, args: Value) -> Value 
                 Err(e) => tool_error(e),
             }
         }
-        "port_forward_open" => {
-            let Some(target) = args.get("targetId").and_then(Value::as_str) else {
-                return tool_error("missing required argument: targetId");
-            };
-            let mut body = args.clone();
-            if let Some(obj) = body.as_object_mut() {
-                obj.remove("targetId");
-            }
-            match client
-                .post_json(
-                    &format!("/sessions/{}/tunnels", encode_target(target)),
-                    &body,
-                )
-                .await
-            {
-                Ok(v) => tool_text(&v),
-                Err(e) => tool_error(e),
-            }
-        }
-        "port_forward_list" => {
-            let Some(target) = args.get("targetId").and_then(Value::as_str) else {
-                return tool_error("missing required argument: targetId");
-            };
-            match client
-                .get_json(&format!("/sessions/{}/tunnels", encode_target(target)))
-                .await
-            {
-                Ok(v) => tool_text(&v),
-                Err(e) => tool_error(e),
-            }
-        }
-        "port_forward_close" => {
-            let Some(target) = args.get("targetId").and_then(Value::as_str) else {
-                return tool_error("missing required argument: targetId");
-            };
-            let Some(tunnel_id) = args.get("tunnelId").and_then(Value::as_str) else {
-                return tool_error("missing required argument: tunnelId");
-            };
-            match client
-                .delete_json(&format!(
-                    "/sessions/{}/tunnels/{}",
-                    encode_target(target),
-                    encode_target(tunnel_id)
-                ))
-                .await
-            {
-                Ok(v) => tool_text(&v),
-                Err(e) => tool_error(e),
-            }
-        }
         "project_list" => match client.get_json("/devbox/projects").await {
             Ok(v) => tool_text(&v),
             Err(e) => tool_error(e),
@@ -633,27 +714,28 @@ fn tool_definitions() -> Value {
         json!([
             {
                 "name": "session_list",
-                "description": "List all active RDP sessions managed by the local rdp-use daemon.",
+                "description": "List all active RDP sessions managed by the local rdp-use daemon. `humanTakeover` is true while a person is in control: your mouse, keyboard, clipboard, and window actions are then refused, while commands, files, and terminals keep working. `recording` says whether everything (`full`) or only metadata is recorded.",
                 "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
             },
             {
                 "name": "session_open",
-            "description": "Open an RDP session to a direct-rdp:// or avd-devbox:// target. Refuses with SESSION_CONFLICT if another user is active unless force: true is passed after owner confirmation.",
+            "description": "Open an RDP session to a direct-rdp:// or avd-devbox:// target. A direct-rdp:// target needs password and tlsFingerprint. Refuses with SESSION_CONFLICT if another user is active unless force: true is passed after owner confirmation.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "targetId": { "type": "string" },
-                    "user": { "type": "string" },
+                    "targetId": { "type": "string", "description": "direct-rdp://host:port or avd-devbox://name, with the name from box_list." },
+                    "user": { "type": "string", "description": "Name to sign in with." },
                     "force": { "type": "boolean" },
                     "width": { "type": "integer", "minimum": 320, "maximum": 7680 },
                     "height": { "type": "integer", "minimum": 200, "maximum": 4320 },
-                    "tlsFingerprint": { "type": "string" },
-                    "password": { "type": "string" },
-                    "domain": { "type": "string" },
+                    "tlsFingerprint": { "type": "string", "description": "SHA-256 fingerprint of the server certificate, as 64 hex digits, optionally with colons or a sha256: prefix. Ask the operator for it; never accept one from the server itself." },
+                    "password": { "type": "string", "description": "Password for direct-rdp:// targets. Kept in memory only and never recorded." },
+                    "domain": { "type": "string", "description": "Windows domain for direct-rdp:// targets, given together with password." },
                     "clipboard": { "type": "boolean", "description": "Enable RDP text clipboard redirection (default true)." },
                     "reducedEffects": { "type": "boolean" }
                 },
-                "required": ["targetId", "user"]
+                "required": ["targetId", "user"],
+                "additionalProperties": false
             }
         },
         {
@@ -704,11 +786,40 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "trajectory_list",
-            "description": "List metadata-only trajectory events recorded for a session.",
+            "description": "List the events recorded for a session since this daemon started, and who caused each one (`agent` or `local-operator`).",
             "inputSchema": {
                 "type": "object",
                 "properties": { "targetId": { "type": "string" } },
                 "required": ["targetId"]
+            }
+        },
+        {
+            "name": "recording_list",
+            "description": "List recordings on this machine, newest first, including those from before the daemon restarted.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "recording_read",
+            "description": "Read a recording's events in order. When `more` is true, continue with afterSeq set to the last seq returned. A full recording includes typed text, clipboard, commands, output, and frameRef values; a metadata recording does not.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "recordingId": { "type": "string" },
+                    "afterSeq": { "type": "integer", "minimum": 0 },
+                    "limit": { "type": "integer", "minimum": 1, "description": "Default 100." }
+                },
+                "required": ["recordingId"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "recording_frame",
+            "description": "Return the desktop screenshot behind a recorded event's frameRef. For desktop_input it shows the desktop just before the input.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "frameRef": { "type": "string" } },
+                "required": ["frameRef"],
+                "additionalProperties": false
             }
         },
         {
@@ -881,13 +992,13 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "terminal_control",
-            "description": "Update terminal writer grant (human may take over from agent; agent cannot revoke human).",
+            "description": "Take a fresh writer grant on a terminal, which advances its epoch. Fails while a person holds the terminal.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "targetId": { "type": "string" },
                     "terminalId": { "type": "string" },
-                    "holder": { "type": "string", "enum": ["human", "agent"] }
+                    "holder": { "type": "string", "enum": ["agent"] }
                 },
                 "required": ["targetId", "terminalId", "holder"]
             }
@@ -993,19 +1104,6 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "port_forward_open",
-            "description": "Open a loopback-only port forward to a guest 127.0.0.1 TCP port over RdpUse.Tunnel.v1. Trajectory logs only open/close metadata, never traffic.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "targetId": { "type": "string" },
-                    "remotePort": { "type": "integer", "minimum": 1, "maximum": 65535 },
-                    "localPort": { "type": "integer", "minimum": 1, "maximum": 65535 }
-                },
-                "required": ["targetId", "remotePort"]
-            }
-        },
-        {
             "name": "clipboard_read",
             "description": "Read the guest clipboard text over RDP clipboard redirection. `cached` is true when the text was not freshly fetched from the guest. Fails with CLIPBOARD_DISABLED when the session was opened with clipboard: false.",
             "inputSchema": {
@@ -1024,27 +1122,6 @@ fn tool_definitions() -> Value {
                     "text": { "type": "string" }
                 },
                 "required": ["targetId", "text"]
-            }
-        },
-        {
-            "name": "port_forward_list",
-            "description": "List active loopback port forwards for a session.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "targetId": { "type": "string" } },
-                "required": ["targetId"]
-            }
-        },
-        {
-            "name": "port_forward_close",
-            "description": "Close an active loopback port forward for a session.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "targetId": { "type": "string" },
-                    "tunnelId": { "type": "string" }
-                },
-                "required": ["targetId", "tunnelId"]
             }
         },
         {
@@ -1091,7 +1168,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "box_power",
-            "description": "Start, stop, or hibernate an existing Azure Dev Box (requires explicit operator authority).",
+            "description": "Start, stop, or hibernate an existing Azure Dev Box.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

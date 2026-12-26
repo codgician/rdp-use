@@ -34,7 +34,7 @@ static SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
 
 #[derive(Default)]
 pub struct ServerConfig {
-    /// A local operator token, generated at startup when absent.
+    /// The person's token, generated at startup when absent.
     pub token: Option<String>,
     pub agent: Option<AgentAccess>,
     pub viewer_dir: Option<PathBuf>,
@@ -42,7 +42,8 @@ pub struct ServerConfig {
 
 pub struct AgentAccess {
     pub token: String,
-    pub targets: HashSet<CanonicalTarget>,
+    /// Limits the agent to these targets; `None` gives it the operator's authority.
+    pub targets: Option<HashSet<CanonicalTarget>>,
 }
 
 #[derive(Clone)]
@@ -64,6 +65,14 @@ impl Access {
         }
         Ok(())
     }
+
+    /// Creating or powering a Dev Box reaches beyond any list of targets.
+    fn check_unlimited(&self) -> Result<(), DaemonError> {
+        if self.targets.is_some() {
+            return Err(DaemonError::Forbidden);
+        }
+        Ok(())
+    }
 }
 
 struct ServerState {
@@ -77,7 +86,7 @@ struct ServerState {
 
 struct AgentCredential {
     token_hash: [u8; 32],
-    targets: Arc<HashSet<CanonicalTarget>>,
+    targets: Option<Arc<HashSet<CanonicalTarget>>>,
 }
 
 type AppState = Arc<ServerState>;
@@ -113,7 +122,7 @@ pub async fn serve(
             }
             Ok(AgentCredential {
                 token_hash: hash_token(&agent.token),
-                targets: Arc::new(agent.targets),
+                targets: agent.targets.map(Arc::new),
             })
         })
         .transpose()?;
@@ -149,16 +158,14 @@ pub async fn serve(
             get(clipboard_read).post(clipboard_write),
         )
         .route("/sessions/{target_id}/takeover", post(takeover))
-        .route(
-            "/sessions/{target_id}/tunnels",
-            get(list_tunnels).post(open_tunnel),
-        )
-        .route(
-            "/sessions/{target_id}/tunnels/{tunnel_id}",
-            axum::routing::delete(close_tunnel),
-        )
         .route("/sessions/{target_id}/trajectory", get(trajectory))
         .route("/sessions/{target_id}/stream", get(stream))
+        .route("/recordings", get(list_recordings))
+        .route("/recordings/{recording_id}/events", get(recording_events))
+        .route(
+            "/recordings/{recording_id}/frames/{frame}",
+            get(recording_frame),
+        )
         .fallback(api_not_found)
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -367,7 +374,7 @@ async fn authorize(
         let agent = state.agent.as_ref()?;
         equal_hash(&hash, &agent.token_hash).then(|| Access {
             caller: Caller::Agent,
-            targets: Some(Arc::clone(&agent.targets)),
+            targets: agent.targets.clone(),
         })
     });
     let Some(access) = access else {
@@ -759,13 +766,9 @@ async fn devbox_create(
     Extension(access): Extension<Access>,
     Json(req): Json<DevBoxCreateRequest>,
 ) -> Result<Json<crate::devcenter::DevBoxOperationResult>, Response> {
-    if access.caller != Caller::LocalOperator {
-        return Err(problem(
-            StatusCode::FORBIDDEN,
-            "FORBIDDEN",
-            "operator authority required for Dev Box creation",
-        ));
-    }
+    access
+        .check_unlimited()
+        .map_err(IntoResponse::into_response)?;
     state
         .core
         .devcenter()
@@ -785,13 +788,9 @@ async fn devbox_power(
     Extension(access): Extension<Access>,
     Json(req): Json<DevBoxPowerRequest>,
 ) -> Result<Json<crate::devcenter::DevBoxOperationResult>, Response> {
-    if access.caller != Caller::LocalOperator {
-        return Err(problem(
-            StatusCode::FORBIDDEN,
-            "FORBIDDEN",
-            "operator authority required for Dev Box power control",
-        ));
-    }
+    access
+        .check_unlimited()
+        .map_err(IntoResponse::into_response)?;
     state
         .core
         .devcenter()
@@ -1029,59 +1028,6 @@ async fn companion_bootstrap_stage(State(state): State<AppState>) -> Response {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct OpenTunnelBody {
-    remote_port: u16,
-    #[serde(default)]
-    local_port: Option<u16>,
-}
-
-async fn open_tunnel(
-    State(state): State<AppState>,
-    Extension(access): Extension<Access>,
-    Path(value): Path<String>,
-    Json(request): Json<OpenTunnelBody>,
-) -> Result<impl IntoResponse, DaemonError> {
-    let target = target(&value, &access)?;
-    let forward = blocking(Arc::clone(&state.core), move |core| {
-        core.port_forward_open(
-            &target,
-            access.caller,
-            request.remote_port,
-            request.local_port,
-        )
-    })
-    .await?;
-    Ok(Json(forward))
-}
-
-async fn list_tunnels(
-    State(state): State<AppState>,
-    Extension(access): Extension<Access>,
-    Path(value): Path<String>,
-) -> Result<impl IntoResponse, DaemonError> {
-    let target = target(&value, &access)?;
-    let forwards = blocking(Arc::clone(&state.core), move |core| {
-        core.port_forward_list(&target)
-    })
-    .await?;
-    Ok(Json(serde_json::json!({ "portForwards": forwards })))
-}
-
-async fn close_tunnel(
-    State(state): State<AppState>,
-    Extension(access): Extension<Access>,
-    Path((value, tunnel_id)): Path<(String, String)>,
-) -> Result<impl IntoResponse, DaemonError> {
-    let target = target(&value, &access)?;
-    let closed = blocking(Arc::clone(&state.core), move |core| {
-        core.port_forward_close(&target, access.caller, tunnel_id)
-    })
-    .await?;
-    Ok(Json(serde_json::json!({ "closed": closed })))
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TakeoverRequest {
     active: bool,
@@ -1114,6 +1060,56 @@ async fn trajectory(
     let target = target(&value, &access)?;
     let events = blocking(Arc::clone(&state.core), move |core| core.events(&target)).await?;
     Ok(Json(EventsBody { events }))
+}
+
+async fn list_recordings(
+    State(state): State<AppState>,
+    Extension(access): Extension<Access>,
+) -> Result<impl IntoResponse, DaemonError> {
+    let mut recordings = blocking(Arc::clone(&state.core), DaemonCore::recordings).await?;
+    recordings.retain(|recording| access.permits(&recording.target_id));
+    Ok(Json(json!({ "recordings": recordings })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecordingEventsQuery {
+    #[serde(default)]
+    after_seq: u64,
+    limit: Option<usize>,
+}
+
+/// Events after `afterSeq`, oldest first; `more` says whether `limit` cut the list short.
+async fn recording_events(
+    State(state): State<AppState>,
+    Extension(access): Extension<Access>,
+    Path(id): Path<String>,
+    Query(query): Query<RecordingEventsQuery>,
+) -> Result<impl IntoResponse, DaemonError> {
+    let (events, more) = blocking(Arc::clone(&state.core), move |core| {
+        access.check(&core.recording(&id)?.target_id)?;
+        let mut events = core.recording_events(&id)?;
+        events.retain(|event| event.metadata.seq > query.after_seq);
+        let limit = query.limit.unwrap_or(usize::MAX);
+        let more = events.len() > limit;
+        events.truncate(limit);
+        Ok((events, more))
+    })
+    .await?;
+    Ok(Json(json!({ "events": events, "more": more })))
+}
+
+async fn recording_frame(
+    State(state): State<AppState>,
+    Extension(access): Extension<Access>,
+    Path((id, frame)): Path<(String, String)>,
+) -> Result<impl IntoResponse, DaemonError> {
+    let png = blocking(Arc::clone(&state.core), move |core| {
+        access.check(&core.recording(&id)?.target_id)?;
+        core.recording_frame(&id, &frame)
+    })
+    .await?;
+    Ok(([(header::CONTENT_TYPE, "image/png")], png))
 }
 
 async fn stream(
@@ -1236,6 +1232,7 @@ impl IntoResponse for DaemonError {
             }
             PreferenceConflict => (StatusCode::CONFLICT, "PREFERENCE_CONFLICT"),
             SessionNotFound => (StatusCode::NOT_FOUND, "SESSION_NOT_FOUND"),
+            RecordingNotFound => (StatusCode::NOT_FOUND, "RECORDING_NOT_FOUND"),
             StaleGeneration { .. } => (StatusCode::CONFLICT, "STALE_GENERATION"),
             StaleObservation => (StatusCode::CONFLICT, "STALE_OBSERVATION"),
             SessionInterrupted { .. } => (StatusCode::CONFLICT, "SESSION_INTERRUPTED"),

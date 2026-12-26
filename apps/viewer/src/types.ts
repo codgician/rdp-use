@@ -33,7 +33,6 @@ import type {
   ObserveRequest,
   OpenSessionRequest as GeneratedOpenSessionRequest,
   PayloadStatus,
-  PortForwardSummary,
   PowerAction,
   Rect,
   SessionConflict,
@@ -71,7 +70,6 @@ export type {
   MouseButton,
   ObserveRequest,
   PayloadStatus,
-  PortForwardSummary,
   PowerAction,
   Rect,
   SessionConflict,
@@ -99,8 +97,14 @@ export interface UiaNode {
   id: number;
   role: string;
   name: string;
-  bounds?: Rect;
-  children?: UiaNode[];
+  bounds?: Rect | undefined;
+}
+
+// Elements of a companion `window_state` snapshot, a flat list in tree order.
+interface WindowStateResult {
+  uia?: {
+    elements?: { index: number; controlType: string; name?: string; bounds?: Rect | null }[];
+  };
 }
 
 // Companion DVC envelope (`rdp_use_protocol::dvc::DvcResponse`; payload flattened by `status`).
@@ -151,8 +155,27 @@ export function eventFrameRef(event: TrajectoryEvent | undefined): string | unde
 }
 
 export function eventUiaNodes(event: TrajectoryEvent | undefined): UiaNode[] | undefined {
-  if (event?.payloadStatus !== "retained" || !Array.isArray(event.uia)) {
-    return undefined;
-  }
-  return event.uia as UiaNode[];
+  if (event?.payloadStatus !== "retained" || event.op !== "window_state") return undefined;
+  const { result } = event.response as DvcCallResponse<WindowStateResult>;
+  return result?.uia?.elements?.map(({ index, controlType, name, bounds }) => ({
+    id: index,
+    role: controlType,
+    name: name ?? "",
+    bounds: bounds ?? undefined,
+  }));
+}
+
+/** What a full recording kept for this step, apart from its frame. */
+export function eventContent(event: TrajectoryEvent | undefined): string | undefined {
+  if (event?.payloadStatus !== "retained") return undefined;
+  const { actions, clipboardText, request, response } = event;
+  if (!actions && clipboardText === undefined && !request) return undefined;
+  return JSON.stringify({ actions, clipboardText, request, response }, null, 2);
+}
+
+/** Who caused this step. Anything but these two is the daemon itself. */
+export function callerName(caller: string): string {
+  if (caller === "local-operator") return "Human";
+  if (caller === "agent") return "Agent";
+  return caller;
 }
