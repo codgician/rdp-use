@@ -13,6 +13,7 @@ use rdp_use_protocol::{
 
 use crate::backend::{
     BackendError, ConnectParams, DisconnectInfo, RgbaFrame, TokenRequester, TransportBackend,
+    channel_disabled,
 };
 
 const OK: c_int = 0;
@@ -286,6 +287,17 @@ impl TransportBackend for FreeRdpBackend {
         Ok(InputDelivery::HandedOff)
     }
 
+    fn dvc_open(&self, channel: &str) -> Result<bool, BackendError> {
+        let connection = self
+            .connection
+            .as_ref()
+            .ok_or(BackendError::STALE_SESSION)?;
+        connection.check_connected()?;
+        let channel = CString::new(channel).map_err(|_| INVALID_AUTH)?;
+        // SAFETY: connection.shim is live for the duration of self.connection.
+        Ok(unsafe { rdp_shim_dvc_epoch(connection.shim, channel.as_ptr()) } != 0)
+    }
+
     fn dvc_call(
         &mut self,
         channel: &str,
@@ -300,17 +312,10 @@ impl TransportBackend for FreeRdpBackend {
         // SAFETY: connection.shim is live for the duration of self.connection.
         let live_epoch = unsafe { rdp_shim_dvc_epoch(connection.shim, channel_c.as_ptr()) };
         if live_epoch == 0 {
-            return Ok(rdp_use_protocol::dvc::DvcResponse {
-                version: rdp_use_protocol::dvc::DVC_PROTOCOL_VERSION,
-                channel_epoch: request.channel_epoch,
-                request_id: request.request_id,
-                payload: rdp_use_protocol::dvc::DvcPayload::Error {
-                    code: rdp_use_protocol::dvc::DvcErrorCode::ChannelDisabled,
-                    message: format!(
-                        "companion DVC channel '{channel}' is not connected on this guest session"
-                    ),
-                },
-            });
+            return Ok(channel_disabled(
+                request,
+                format!("companion DVC channel '{channel}' is not connected on this guest session"),
+            ));
         }
         request.channel_epoch = live_epoch;
         let req_bytes = serde_json::to_vec(&request).map_err(|_| INVALID_AUTH)?;

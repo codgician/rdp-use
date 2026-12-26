@@ -429,6 +429,21 @@ impl Worker {
         }
     }
 
+    /// Whether the guest holds `channel` open. The worker answers without asking the guest.
+    pub(crate) fn dvc_open(&mut self, channel: &str) -> Result<bool, WorkerError> {
+        match self.exchange_with_timeout(REPLY_TIMEOUT, |request_id, session_id, generation| {
+            WorkerRequest::DvcStatus {
+                request_id,
+                session_id,
+                generation,
+                channel: channel.to_owned(),
+            }
+        })? {
+            WorkerResponse::DvcStatus { open, .. } => Ok(open),
+            _ => Err(WorkerError::Protocol),
+        }
+    }
+
     /// Returns the guest clipboard text and whether it came from the worker cache.
     pub(crate) fn clipboard_read(&mut self) -> Result<(String, bool), WorkerError> {
         match self.exchange_with_timeout(
@@ -564,6 +579,12 @@ impl Worker {
                 ..
             }
             | WorkerResponse::DvcReply {
+                request_id,
+                session_id,
+                generation,
+                ..
+            }
+            | WorkerResponse::DvcStatus {
                 request_id,
                 session_id,
                 generation,

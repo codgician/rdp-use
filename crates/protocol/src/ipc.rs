@@ -5,7 +5,7 @@ use ts_rs::TS;
 
 use crate::{CanonicalTarget, ConnectionPrefs, InputAction};
 
-pub const IPC_VERSION: u32 = 1;
+pub const IPC_VERSION: u32 = 2;
 /// Maximum decoded RGBA framebuffer size (sufficient for a 3840×2160 desktop).
 pub const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_IPC_REQUEST_BYTES: usize = 1024 * 1024;
@@ -86,6 +86,13 @@ pub enum WorkerRequest {
         generation: u64,
         channel: String,
         request: crate::dvc::DvcRequest,
+    },
+    /// Asks whether the guest holds `channel` open, without contacting the guest.
+    DvcStatus {
+        request_id: u64,
+        session_id: String,
+        generation: u64,
+        channel: String,
     },
     ClipboardRead {
         request_id: u64,
@@ -186,6 +193,12 @@ pub enum WorkerResponse {
         session_id: String,
         generation: u64,
         response: crate::dvc::DvcResponse,
+    },
+    DvcStatus {
+        request_id: u64,
+        session_id: String,
+        generation: u64,
+        open: bool,
     },
     ClipboardText {
         request_id: u64,

@@ -2,7 +2,7 @@ use std::{
     borrow::Cow,
     fs::{File, OpenOptions},
     io::{self, BufWriter, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use rdp_use_companion::CompanionCore;
@@ -88,6 +88,8 @@ pub(crate) trait TransportBackend {
     fn send_input(&mut self, actions: &[InputAction]) -> Result<InputDelivery, BackendError>;
     fn dvc_call(&mut self, channel: &str, request: DvcRequest)
     -> Result<DvcResponse, BackendError>;
+    /// Whether the guest holds `channel` open, known without contacting it.
+    fn dvc_open(&self, channel: &str) -> Result<bool, BackendError>;
     /// Returns the guest clipboard text and whether it was served from cache.
     fn clipboard_read(&mut self) -> Result<(String, bool), BackendError>;
     /// Announces `text` to the guest clipboard without pasting it; returns
@@ -110,11 +112,17 @@ pub(crate) struct MockBackend {
     input_log: Option<BufWriter<File>>,
     drop_mode: MockDropMode,
     companion: CompanionCore,
+    /// The companion runs only while this file exists; without a path it always runs.
+    companion_file: Option<PathBuf>,
     clipboard_enabled: bool,
     clipboard_text: String,
 }
 impl MockBackend {
-    pub fn new(input_log: Option<&Path>, drop_mode: MockDropMode) -> io::Result<Self> {
+    pub fn new(
+        input_log: Option<&Path>,
+        drop_mode: MockDropMode,
+        companion_file: Option<PathBuf>,
+    ) -> io::Result<Self> {
         let input_log = input_log
             .map(|path| {
                 OpenOptions::new()
@@ -131,6 +139,7 @@ impl MockBackend {
             input_log,
             drop_mode,
             companion: CompanionCore::new(1, None),
+            companion_file,
             clipboard_enabled: false,
             clipboard_text: String::new(),
         })
@@ -244,13 +253,26 @@ impl TransportBackend for MockBackend {
 
     fn dvc_call(
         &mut self,
-        _channel: &str,
+        channel: &str,
         request: DvcRequest,
     ) -> Result<DvcResponse, BackendError> {
+        if !self.dvc_open(channel)? {
+            return Ok(channel_disabled(
+                request,
+                format!("companion DVC channel '{channel}' is not connected on this guest session"),
+            ));
+        }
+        Ok(self.companion.handle(request))
+    }
+
+    fn dvc_open(&self, _channel: &str) -> Result<bool, BackendError> {
         if self.frame.is_none() {
             return Err(BackendError::STALE_SESSION);
         }
-        Ok(self.companion.handle(request))
+        Ok(self
+            .companion_file
+            .as_ref()
+            .is_none_or(|path| path.exists()))
     }
 
     fn clipboard_read(&mut self) -> Result<(String, bool), BackendError> {
@@ -282,6 +304,19 @@ impl TransportBackend for MockBackend {
         self.frame = None;
         self.clipboard_enabled = false;
         self.clipboard_text.clear();
+    }
+}
+
+/// The answer to `request` when no companion can receive it.
+pub(crate) fn channel_disabled(request: DvcRequest, message: String) -> DvcResponse {
+    DvcResponse {
+        version: rdp_use_protocol::dvc::DVC_PROTOCOL_VERSION,
+        channel_epoch: request.channel_epoch,
+        request_id: request.request_id,
+        payload: rdp_use_protocol::dvc::DvcPayload::Error {
+            code: rdp_use_protocol::dvc::DvcErrorCode::ChannelDisabled,
+            message,
+        },
     }
 }
 
@@ -324,15 +359,14 @@ impl TransportBackend for FreeRdpBackend {
         _channel: &str,
         request: DvcRequest,
     ) -> Result<DvcResponse, BackendError> {
-        Ok(DvcResponse {
-            version: rdp_use_protocol::dvc::DVC_PROTOCOL_VERSION,
-            channel_epoch: request.channel_epoch,
-            request_id: request.request_id,
-            payload: rdp_use_protocol::dvc::DvcPayload::Error {
-                code: rdp_use_protocol::dvc::DvcErrorCode::ChannelDisabled,
-                message: "worker built without libfreerdp3".to_owned(),
-            },
-        })
+        Ok(channel_disabled(
+            request,
+            "worker built without libfreerdp3".to_owned(),
+        ))
+    }
+
+    fn dvc_open(&self, _channel: &str) -> Result<bool, BackendError> {
+        Ok(false)
     }
 
     fn clipboard_read(&mut self) -> Result<(String, bool), BackendError> {

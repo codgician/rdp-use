@@ -559,6 +559,135 @@ async fn an_agent_limited_to_targets_cannot_reach_beyond_them() {
     server_handle.abort();
 }
 
+/// The note about changed session state that ends a tool result, if it has one.
+fn state_note(result: &Value) -> Option<&str> {
+    let last = result["content"].as_array()?.last()?["text"].as_str()?;
+    last.starts_with("Session state changed").then_some(last)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_agent_is_told_once_whenever_what_it_can_do_changes() {
+    const TARGET: &str = "direct-rdp://127.0.0.1:3389";
+    let scratch = std::env::temp_dir().join(format!("rdp-use-mcp-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&scratch).unwrap();
+    let companion = scratch.join("companion-is-running");
+
+    let mut daemon_cfg = DaemonConfig {
+        recording_dir: scratch.join("recordings"),
+        recovery_backoffs: vec![std::time::Duration::from_millis(20); 3],
+        ..DaemonConfig::default()
+    };
+    daemon_cfg.worker.binary = mock_worker_bin();
+    daemon_cfg.worker.args = vec![
+        "--backend".into(),
+        "mock".into(),
+        "--crash-on-input".into(),
+        "--companion-while-exists".into(),
+        companion.clone().into(),
+    ];
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server_handle = tokio::spawn(serve(
+        listener,
+        Arc::new(DaemonCore::new(daemon_cfg)),
+        ServerConfig {
+            token: Some("operator-token".to_owned()),
+            agent: Some(AgentAccess {
+                token: "agent-token".to_owned(),
+                targets: None,
+            }),
+            viewer_dir: None,
+        },
+    ));
+    let person = DaemonClient::new(url.clone(), "operator-token".to_owned()).unwrap();
+    let agent = DaemonClient::new(url, "agent-token".to_owned()).unwrap();
+    let (client_io, server_io) = tokio::io::duplex(4 * 1024 * 1024);
+    let (server_read, server_write) = tokio::io::split(server_io);
+    let mcp_task = tokio::spawn(run_mcp_loop(
+        agent,
+        BufReader::new(server_read),
+        server_write,
+    ));
+    let (client_read, mut w) = tokio::io::split(client_io);
+    let mut r = BufReader::new(client_read);
+    let here = json!({ "targetId": TARGET });
+    let takeover = format!(
+        "/sessions/{}/takeover",
+        percent_encoding::utf8_percent_encode(TARGET, percent_encoding::NON_ALPHANUMERIC)
+    );
+
+    // No companion yet: the agent hears it on opening, and not again when a tool fails.
+    let opened = call_tool(
+        &mut w,
+        &mut r,
+        1,
+        "session_open",
+        json!({"targetId": TARGET, "user": "alice", "password": "p", "tlsFingerprint": "a".repeat(64)}),
+    )
+    .await;
+    assert!(state_note(&opened).is_some_and(|note| note.contains("companion is not running")));
+    let failed = call_tool(&mut w, &mut r, 2, "terminal_list", here.clone()).await;
+    assert_eq!(failed["isError"], true, "{failed}");
+    assert_eq!(state_note(&failed), None, "{failed}");
+
+    // It starts in the middle of the session; an unrelated call brings the news.
+    fs::write(&companion, "").unwrap();
+    let observed = call_tool(&mut w, &mut r, 3, "desktop_observe", here.clone()).await;
+    let note = state_note(&observed).expect("the companion started");
+    assert!(note.contains("companion is running"), "{note}");
+    let listed = call_tool(&mut w, &mut r, 4, "terminal_list", here.clone()).await;
+    assert_eq!(tool_json(&listed)["status"], "ok");
+    assert_eq!(state_note(&listed), None, "{listed}");
+
+    // A person takes over and later hands control back.
+    let observed = tool_json(&observed);
+    let input = json!({
+        "targetId": TARGET, "observationId": observed["observationId"],
+        "generation": observed["generation"], "actions": [{"type": "type", "text": "x"}]
+    });
+    person
+        .post_json(&takeover, &json!({ "active": true }))
+        .await
+        .unwrap();
+    let refused = call_tool(&mut w, &mut r, 5, "desktop_input", input.clone()).await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(state_note(&refused).is_some_and(|note| note.contains("A person has taken over")));
+    let refused = call_tool(&mut w, &mut r, 6, "desktop_input", input.clone()).await;
+    assert_eq!(state_note(&refused), None, "{refused}");
+    person
+        .post_json(&takeover, &json!({ "active": false }))
+        .await
+        .unwrap();
+    let listed = call_tool(&mut w, &mut r, 7, "terminal_list", here.clone()).await;
+    assert!(state_note(&listed).is_some_and(|note| note.contains("handed control back")));
+
+    // The connection drops and comes back by itself.
+    let mut result = call_tool(&mut w, &mut r, 8, "desktop_input", input).await;
+    let mut heard = String::new();
+    for id in 9.. {
+        heard.push_str(state_note(&result).unwrap_or_default());
+        if heard.contains("session reconnected") {
+            break;
+        }
+        assert!(id < 200, "never told about the reconnect: {heard}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        result = call_tool(&mut w, &mut r, id, "trajectory_list", here.clone()).await;
+    }
+    assert_eq!(heard.matches("session reconnected").count(), 1, "{heard}");
+    assert!(!heard.contains("companion"), "it never stopped: {heard}");
+
+    // The companion goes away.
+    fs::remove_file(&companion).unwrap();
+    let read = call_tool(&mut w, &mut r, 200, "trajectory_list", here).await;
+    assert!(state_note(&read).is_some_and(|note| note.contains("companion is not running")));
+
+    drop(w);
+    drop(r);
+    mcp_task.await.unwrap().unwrap();
+    server_handle.abort();
+    let _ = fs::remove_dir_all(&scratch);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_client_cannot_choose_the_channel_of_a_guest_operation() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

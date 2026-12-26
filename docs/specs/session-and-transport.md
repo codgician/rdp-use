@@ -19,6 +19,8 @@ Every target machine is identified by a provider-qualified canonical target ID a
 
 `session_list` reports the state of every session, including reconnecting ones, whether a person has taken over, and only redacted authentication status. Session handles and baselines are fenced by session generation so stale handles from a prior connection are rejected.
 
+An agent does not have to ask. When something changes what it can do in a session, the next MCP tool result for that session, whether it succeeded or failed, ends with a note that says what changed and what that means for the agent: a person took over or handed control back, the guest companion started or stopped, or the session lost its connection or reconnected. Each change is reported once. The list of tools stays the same, and a tool that cannot work at the moment says why.
+
 Recovery is bounded and event-driven. A known authentication failure stops automatic retries and is reported as such. A caller whose recovery wait expires receives an explicit retryable error. Disconnect and reconnect never replay unacknowledged input. `session_close` cancels and drains recovery and detaches channels without stopping the machine or terminating retained guest shells.
 
 ## session-transport-isolation

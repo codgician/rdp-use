@@ -26,6 +26,7 @@ struct Options {
     backend: BackendKind,
     input_log: Option<PathBuf>,
     drop_mode: MockDropMode,
+    companion_file: Option<PathBuf>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -40,12 +41,18 @@ impl Options {
         let mut backend = None;
         let mut input_log = None;
         let mut drop_mode = MockDropMode::None;
+        let mut companion_file = None;
         while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some("--backend") => backend = Some(args.next().ok_or("--backend needs a value")?),
                 Some("--input-log") => {
                     input_log = Some(PathBuf::from(
                         args.next().ok_or("--input-log needs a path")?,
+                    ));
+                }
+                Some("--companion-while-exists") => {
+                    companion_file = Some(PathBuf::from(
+                        args.next().ok_or("--companion-while-exists needs a path")?,
                     ));
                 }
                 Some("--crash-on-input") => drop_mode = MockDropMode::CrashOnInput,
@@ -69,7 +76,7 @@ impl Options {
                 }
                 _ => {
                     return Err(
-                        "expected --backend <mock|freerdp>, --input-log <path>, --crash-on-input, or --disconnect-on-observe <reason>",
+                        "expected --backend <mock|freerdp>, --input-log <path>, --companion-while-exists <path>, --crash-on-input, or --disconnect-on-observe <reason>",
                     );
                 }
             }
@@ -82,16 +89,18 @@ impl Options {
             Some("freerdp") => BackendKind::FreeRdp,
             _ => return Err("backend must be mock or freerdp"),
         };
-        if backend != BackendKind::Mock && (drop_mode != MockDropMode::None || input_log.is_some())
+        if backend != BackendKind::Mock
+            && (drop_mode != MockDropMode::None || input_log.is_some() || companion_file.is_some())
         {
             return Err(
-                "--crash-on-input, --disconnect-on-observe, and --input-log are only available with the mock backend",
+                "--crash-on-input, --disconnect-on-observe, --input-log, and --companion-while-exists are only available with the mock backend",
             );
         }
         Ok(Self {
             backend,
             input_log,
             drop_mode,
+            companion_file,
         })
     }
 }
@@ -105,8 +114,12 @@ fn main() -> ExitCode {
         }
     };
     let result = match options.backend {
-        BackendKind::Mock => MockBackend::new(options.input_log.as_deref(), options.drop_mode)
-            .and_then(|mut backend| serve(&mut backend)),
+        BackendKind::Mock => MockBackend::new(
+            options.input_log.as_deref(),
+            options.drop_mode,
+            options.companion_file,
+        )
+        .and_then(|mut backend| serve(&mut backend)),
         BackendKind::FreeRdp => serve(&mut FreeRdpBackend::default()),
     };
     match result {
@@ -346,6 +359,25 @@ impl Worker<'_> {
                             session_id,
                             generation,
                             response,
+                        },
+                        Err(error) => session_error(request_id, session_id, generation, error),
+                    }
+                }
+                WorkerRequest::DvcStatus {
+                    request_id,
+                    session_id,
+                    generation,
+                    channel,
+                } => {
+                    let result = self
+                        .check_session(&session_id, generation)
+                        .and_then(|()| self.backend.dvc_open(&channel));
+                    match result {
+                        Ok(open) => WorkerResponse::DvcStatus {
+                            request_id,
+                            session_id,
+                            generation,
+                            open,
                         },
                         Err(error) => session_error(request_id, session_id, generation, error),
                     }

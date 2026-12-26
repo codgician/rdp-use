@@ -1424,26 +1424,9 @@ impl Session {
         let Some(worker) = self.worker.as_mut() else {
             return;
         };
-        let req = rdp_use_protocol::dvc::DvcRequest {
-            version: rdp_use_protocol::dvc::DVC_PROTOCOL_VERSION,
-            channel_epoch: 1,
-            request_id: format!("probe-{}", Uuid::new_v4()),
-            caller: "daemon".to_owned(),
-            op: rdp_use_protocol::dvc::DvcOp::Ping,
-        };
-        if let Ok(resp) = worker.dvc_call(req) {
-            match resp.payload {
-                rdp_use_protocol::dvc::DvcPayload::Ok { .. } => {
-                    self.summary.companion_status = "ready".to_owned();
-                }
-                rdp_use_protocol::dvc::DvcPayload::Error {
-                    code: rdp_use_protocol::dvc::DvcErrorCode::ChannelDisabled,
-                    ..
-                } => {
-                    self.summary.companion_status = "unavailable".to_owned();
-                }
-                rdp_use_protocol::dvc::DvcPayload::Error { .. } => {}
-            }
+        if let Ok(open) = worker.dvc_open(rdp_use_protocol::dvc::DVC_CHANNEL_CONTROL) {
+            let status = if open { "ready" } else { "unavailable" };
+            self.summary.companion_status = status.to_owned();
         }
     }
 
@@ -1694,17 +1677,7 @@ impl Session {
             Err(error) => return (Err(DaemonError::WorkerUnavailable(error.to_string())), None),
         };
         let outcome = match &response.payload {
-            rdp_use_protocol::dvc::DvcPayload::Ok { .. } => {
-                self.summary.companion_status = "ready".to_owned();
-                "completed"
-            }
-            rdp_use_protocol::dvc::DvcPayload::Error {
-                code: rdp_use_protocol::dvc::DvcErrorCode::ChannelDisabled,
-                ..
-            } => {
-                self.summary.companion_status = "unavailable".to_owned();
-                "error"
-            }
+            rdp_use_protocol::dvc::DvcPayload::Ok { .. } => "completed",
             rdp_use_protocol::dvc::DvcPayload::Error { .. } => "error",
         };
         if is_idle_poll(&audit, caller, &response.payload) {

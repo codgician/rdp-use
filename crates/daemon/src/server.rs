@@ -149,6 +149,7 @@ pub async fn serve(
         .route("/sessions/connect-progress", get(connect_progress))
         .route("/sessions/open", post(open_session))
         .route("/companion/bootstrap-stage", get(companion_bootstrap_stage))
+        .route("/sessions/{target_id}", get(session))
         .route("/sessions/{target_id}/close", post(close_session))
         .route("/sessions/{target_id}/observe", post(observe))
         .route("/sessions/{target_id}/input", post(input))
@@ -925,6 +926,16 @@ struct DvcCallBody {
     #[serde(default)]
     request_id: Option<String>,
     op: rdp_use_protocol::dvc::DvcOp,
+}
+
+async fn session(
+    State(state): State<AppState>,
+    Extension(access): Extension<Access>,
+    Path(value): Path<String>,
+) -> Result<impl IntoResponse, DaemonError> {
+    let target = target(&value, &access)?;
+    let summary = blocking(Arc::clone(&state.core), move |core| core.session(&target)).await?;
+    Ok(Json(summary))
 }
 
 async fn dvc_call(

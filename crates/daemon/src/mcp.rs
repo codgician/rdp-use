@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     env, fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -6,6 +7,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use rdp_use_protocol::{SessionState, SessionSummary};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -288,6 +290,95 @@ struct JsonRpcRequest {
     params: Value,
 }
 
+/// What the agent was last told about a session. It starts from what the tool
+/// descriptions assume, so the agent hears only about differences.
+/// @compass agent-learns-state-from-results
+struct ToldState {
+    generation: Option<u64>,
+    connected: bool,
+    human_takeover: bool,
+    companion_ready: bool,
+}
+
+impl Default for ToldState {
+    fn default() -> Self {
+        Self {
+            generation: None,
+            connected: true,
+            human_takeover: false,
+            companion_ready: true,
+        }
+    }
+}
+
+impl ToldState {
+    /// Moves on to `now` and returns what the agent has to hear about the difference.
+    fn update(&mut self, now: &SessionSummary) -> Vec<&'static str> {
+        let mut changes = Vec::new();
+        let connected = now.state == SessionState::Connected;
+        let replaced = self.generation.is_some_and(|told| told != now.generation);
+        if connected && (replaced || !self.connected) {
+            changes.push(
+                "The session reconnected. Earlier observations no longer apply, so observe the desktop again.",
+            );
+        } else if !connected && self.connected {
+            changes.push(
+                "The session is not connected. `session_list` shows whether it is reconnecting.",
+            );
+        }
+        self.connected = connected;
+        if now.human_takeover != self.human_takeover {
+            self.human_takeover = now.human_takeover;
+            changes.push(if now.human_takeover {
+                "A person has taken over. Your mouse, keyboard, clipboard, and window actions, and closing the session, are refused until they hand control back. Everything else keeps working."
+            } else {
+                "The person has handed control back. Your mouse, keyboard, clipboard, and window actions work again. The desktop may have changed, so observe it before you act."
+            });
+        }
+        // Without a connection nothing is known about the companion.
+        if connected {
+            self.generation = Some(now.generation);
+            let ready = now.companion_status == "ready";
+            if ready != self.companion_ready {
+                self.companion_ready = ready;
+                changes.push(if ready {
+                    "The guest companion is running. Command, file, terminal, and window tools work."
+                } else {
+                    "The guest companion is not running, so command, file, terminal, and window tools do not work. Observing and controlling the desktop does not need it."
+                });
+            }
+        }
+        changes
+    }
+}
+
+/// Adds to `result` whatever changed about `target` since the agent last heard.
+async fn report_state_changes(
+    client: &DaemonClient,
+    told: &mut HashMap<String, ToldState>,
+    target: String,
+    result: &mut Value,
+) {
+    let summary = client
+        .get_json(&format!("/sessions/{}", encode_target(&target)))
+        .await
+        .ok()
+        .and_then(|summary| serde_json::from_value::<SessionSummary>(summary).ok());
+    // Keep what the agent was told: it must still hear about a change it missed here.
+    let Some(summary) = summary else {
+        return;
+    };
+    let changes = told.entry(target).or_default().update(&summary);
+    if let (false, Some(content)) = (changes.is_empty(), result["content"].as_array_mut()) {
+        let text = format!(
+            "Session state changed on {}:\n- {}",
+            summary.target_id.as_str(),
+            changes.join("\n- ")
+        );
+        content.push(json!({ "type": "text", "text": text }));
+    }
+}
+
 pub async fn run_stdio_server(client: DaemonClient) -> io::Result<()> {
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();
@@ -304,6 +395,7 @@ where
     W: AsyncWriteExt + Unpin,
 {
     let mut line = String::new();
+    let mut told = HashMap::new();
     loop {
         line.clear();
         let n = reader.read_line(&mut line).await?;
@@ -362,7 +454,14 @@ where
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                let result = dispatch_tool(&client, name, arguments).await;
+                let target = arguments["targetId"].as_str().map(str::to_owned);
+                let mut result = dispatch_tool(&client, name, arguments).await;
+                if let Some(target) = target {
+                    if name == "session_open" {
+                        told.remove(&target);
+                    }
+                    report_state_changes(&client, &mut told, target, &mut result).await;
+                }
                 json!({ "jsonrpc": "2.0", "id": id, "result": result })
             }
             other => json!({
@@ -677,7 +776,7 @@ fn tool_definitions() -> Value {
         json!([
             {
                 "name": "session_list",
-                "description": "List all active RDP sessions managed by the local rdp-use daemon. `humanTakeover` is true while a person is in control: your mouse, keyboard, clipboard, and window actions are then refused, while commands, files, and terminals keep working. `recording` says whether everything (`full`) or only metadata is recorded.",
+                "description": "List all active RDP sessions managed by the local rdp-use daemon. `humanTakeover` is true while a person is in control: your mouse, keyboard, clipboard, and window actions are then refused, while commands, files, and terminals keep working. `recording` says whether everything (`full`) or only metadata is recorded. You need not poll this: when something changes what you can do in a session, the next result for that session ends with a note about it.",
                 "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
             },
             {
