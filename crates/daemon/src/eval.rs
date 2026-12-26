@@ -28,7 +28,8 @@ use crate::mcp::DaemonClient;
 pub const EVAL_SCHEMA_VERSION: u32 = 1;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
-const POLL_ATTEMPTS: u32 = 50;
+/// A cold PowerShell can take several seconds to start.
+const POLL_ATTEMPTS: u32 = 150;
 
 // Independent guest readback primitives an assertion may rest on.
 const READBACK_CLIPBOARD: &str = "clipboard_read";
@@ -833,7 +834,8 @@ async fn terminal_steps(
         "type": "terminal_input",
         "terminalId": terminal_id,
         "epoch": *epoch,
-        "data": probe,
+        // Run it: a shell may color or split the echo of what is typed, but not output.
+        "data": format!("echo {probe}\r"),
     }))
     .await?;
     let mut output = String::new();

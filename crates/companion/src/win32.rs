@@ -71,6 +71,7 @@ const IMC_GETOPENSTATUS: usize = 0x0005;
 const SMTO_ABORTIFHUNG: u32 = 0x0002;
 const ERROR_ACCESS_DENIED: i32 = 5;
 const WINDOW_ACTIVATE_VERIFY_MS: u64 = 600;
+const STARTF_USESTDHANDLES: Dword = 0x0000_0100;
 
 pub(crate) const CREATE_NO_WINDOW: Dword = 0x0800_0000;
 const EXTENDED_STARTUPINFO_PRESENT: Dword = 0x0008_0000;
@@ -642,6 +643,9 @@ impl ConPtyProcess {
 
         let mut si: StartupInfoExW = unsafe { std::mem::zeroed() };
         si.startup_info.cb = std::mem::size_of::<StartupInfoExW>() as Dword;
+        // With the handles left null, this keeps the shell on the ConPTY. Otherwise it
+        // takes over our own stdout whenever that is redirected.
+        si.startup_info.dw_flags = STARTF_USESTDHANDLES;
         si.lp_attribute_list = attr_ptr;
 
         let shell_cmd = if resolve_windows_tool("pwsh").is_some() {
