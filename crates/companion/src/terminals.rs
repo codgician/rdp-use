@@ -61,19 +61,10 @@ pub struct TerminalManager {
 
 impl TerminalManager {
     pub fn active_count(&self) -> usize {
-        self.sessions
-            .values()
-            .filter(|t| {
-                if t.closed {
-                    return false;
-                }
-                #[cfg(windows)]
-                if t.conpty.as_ref().is_some_and(ConPtyProcess::is_exited) {
-                    return false;
-                }
-                true
-            })
-            .count()
+        let open = self.sessions.values().filter(|t| !t.closed);
+        #[cfg(windows)]
+        let open = open.filter(|t| !t.conpty.as_ref().is_some_and(ConPtyProcess::is_exited));
+        open.count()
     }
 
     pub fn create(&mut self, cols: u16, rows: u16, cwd: Option<String>) -> DvcPayload {

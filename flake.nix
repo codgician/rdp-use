@@ -18,15 +18,6 @@
           let
             pkgs = nixpkgs.legacyPackages.${system};
             isLinux = pkgs.stdenv.hostPlatform.isLinux;
-            freerdp3342 = pkgs.freerdp.overrideAttrs (_old: {
-              version = "3.34.2";
-              src = pkgs.fetchFromGitHub {
-                owner = "FreeRDP";
-                repo = "FreeRDP";
-                tag = "3.34.2";
-                hash = "sha256-Jf3oKW0cfC4uV1PV/AYKan0kD3n1w55vqQvHE5gk9jE=";
-              };
-            });
             linuxDesktopLibs = pkgs.lib.optionals isLinux (
               with pkgs;
               [
@@ -46,7 +37,6 @@
               pkgs
               system
               isLinux
-              freerdp3342
               linuxDesktopLibs
               ;
           }
@@ -57,7 +47,6 @@
         {
           pkgs,
           isLinux,
-          freerdp3342,
           linuxDesktopLibs,
           ...
         }:
@@ -163,7 +152,7 @@
               clang
               makeWrapper
             ];
-            buildInputs = [ freerdp3342 ] ++ linuxDesktopLibs;
+            buildInputs = [ pkgs.freerdp ] ++ linuxDesktopLibs;
             postInstall = ''
               mkdir -p "$out/share/rdp-use/viewer" "$out/share/rdp-use/companion"
               cp -r "${viewer}/." "$out/share/rdp-use/viewer/"
@@ -216,7 +205,6 @@
         {
           pkgs,
           isLinux,
-          freerdp3342,
           linuxDesktopLibs,
           ...
         }:
@@ -234,7 +222,7 @@
               biome
               just
             ];
-            buildInputs = [ freerdp3342 ] ++ linuxDesktopLibs;
+            buildInputs = [ pkgs.freerdp ] ++ linuxDesktopLibs;
             shellHook = pkgs.lib.optionalString isLinux ''
               export GIO_EXTRA_MODULES="${pkgs.glib-networking}/lib/gio/modules''${GIO_EXTRA_MODULES:+:$GIO_EXTRA_MODULES}"
               export WEBKIT_DISABLE_DMABUF_RENDERER="''${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"

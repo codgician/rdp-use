@@ -42,7 +42,6 @@ type Handle = *mut c_void;
 type Hwnd = *mut c_void;
 type Bool = c_int;
 type Dword = u32;
-type Ulong = u32;
 type Hpc = *mut c_void;
 
 const WTS_CURRENT_SESSION: Dword = u32::MAX;
@@ -57,7 +56,6 @@ const ERROR_IO_PENDING: i32 = 997;
 const ERROR_OPERATION_ABORTED: i32 = 995;
 const WAIT_OBJECT_0: Dword = 0;
 const WAIT_TIMEOUT: Dword = 0x0000_0102;
-const INFINITE: Dword = 0xFFFF_FFFF;
 
 const TOKEN_QUERY: Dword = 0x0008;
 const TOKEN_ELEVATION_CLASS: Dword = 20;

@@ -3,12 +3,13 @@ fn main() {
     println!("cargo:rerun-if-changed=src/freerdp_shim.c");
 
     let mut freerdp = pkg_config::Config::new();
-    freerdp.atleast_version("3.34.0").cargo_metadata(false);
+    // @compass freerdp-3-34-aad-jwk-thumbprint-order
+    freerdp.atleast_version("3.34.2").cargo_metadata(false);
     let Ok(rdp) = freerdp.probe("freerdp3") else {
         return;
     };
     let mut client = pkg_config::Config::new();
-    client.atleast_version("3.34.0").cargo_metadata(false);
+    client.atleast_version("3.34.2").cargo_metadata(false);
     let Ok(rdp_client) = client.probe("freerdp-client3") else {
         return;
     };

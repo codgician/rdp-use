@@ -303,7 +303,7 @@ pub struct UiaCaptureResult {
 
 /// Walks the ControlView UI Automation tree rooted at `target_hwnd` (with hard depth,
 /// node-count, and wall-clock bounds) and captures the currently focused UIA element.
-pub fn capture_window_uia(target_hwnd: Hwnd) -> UiaCaptureResult {
+pub(crate) fn capture_window_uia(target_hwnd: Hwnd) -> UiaCaptureResult {
     let _com = match ComGuard::init() {
         Ok(g) => g,
         Err(hr) => {

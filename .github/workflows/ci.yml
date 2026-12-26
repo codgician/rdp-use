@@ -79,6 +79,11 @@ jobs:
       - name: Ensure rustfmt and clippy components
         shell: bash
         run: rustup component add rustfmt clippy
+      - name: Install desktop shell libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libudev-dev
       - if: matrix.check_fmt
         run: cargo fmt --all -- --check
       - if: matrix.check_fmt
@@ -123,7 +128,7 @@ jobs:
         run: node tests/e2e/viewer_smoke.mjs
 
   nix-build:
-    name: Nix package & FreeRDP 3.34.2 C FFI build
+    name: Nix package & FreeRDP C FFI build
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -132,5 +137,5 @@ jobs:
           persist-credentials: false
       - uses: DeterminateSystems/nix-installer-action@v17
       - uses: DeterminateSystems/magic-nix-cache-action@v13
-      - name: Build full rdp-use package (Viewer + FreeRDP 3.34.2 worker + desktop shell)
+      - name: Build full rdp-use package (Viewer + FreeRDP worker + desktop shell)
         run: nix build --no-link --print-out-paths
