@@ -840,7 +840,6 @@ impl DaemonCore {
         &self,
         target: &CanonicalTarget,
         caller: Caller,
-        channel: String,
         op: rdp_use_protocol::dvc::DvcOp,
         request_id: Option<String>,
     ) -> Result<rdp_use_protocol::dvc::DvcResponse, DaemonError> {
@@ -863,7 +862,7 @@ impl DaemonCore {
         let runtime = self.recovery_runtime();
         let (result, disconnected) = {
             let session = target.active()?;
-            session.dvc_call(caller, channel, op, request_id)
+            session.dvc_call(caller, op, request_id)
         };
         if let Some(cause) = disconnected {
             handle_disconnect_with_runtime(&handle, &mut target, cause, &runtime);
@@ -1432,10 +1431,7 @@ impl Session {
             caller: "daemon".to_owned(),
             op: rdp_use_protocol::dvc::DvcOp::Ping,
         };
-        if let Ok(resp) = worker.dvc_call(
-            rdp_use_protocol::dvc::DVC_CHANNEL_MAINTENANCE.to_owned(),
-            req,
-        ) {
+        if let Ok(resp) = worker.dvc_call(req) {
             match resp.payload {
                 rdp_use_protocol::dvc::DvcPayload::Ok { .. } => {
                     self.summary.companion_status = "ready".to_owned();
@@ -1656,7 +1652,6 @@ impl Session {
     fn dvc_call(
         &mut self,
         caller: Caller,
-        channel: String,
         op: rdp_use_protocol::dvc::DvcOp,
         request_id: Option<String>,
     ) -> (
@@ -1672,7 +1667,7 @@ impl Session {
         {
             return (Err(error), None);
         }
-        let summary = format!("companion operation on {channel}");
+        let summary = format!("companion operation on {}", op.channel());
         let recorded_request = self.trajectory.is_full().then(|| recorded_request(&op));
         let request = rdp_use_protocol::dvc::DvcRequest {
             version: rdp_use_protocol::dvc::DVC_PROTOCOL_VERSION,
@@ -1684,7 +1679,7 @@ impl Session {
         let Some(worker) = &mut self.worker else {
             return (Err(self.unavailable_error()), None);
         };
-        let response = match worker.dvc_call(channel, request) {
+        let response = match worker.dvc_call(request) {
             Ok(response) => response,
             Err(error) if error.interrupted() => {
                 let cause = error.disconnect_cause();

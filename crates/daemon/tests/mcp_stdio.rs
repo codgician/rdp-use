@@ -560,6 +560,31 @@ async fn an_agent_limited_to_targets_cannot_reach_beyond_them() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_cannot_choose_the_channel_of_a_guest_operation() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server_handle = tokio::spawn(serve(
+        listener,
+        Arc::new(DaemonCore::new(DaemonConfig::default())),
+        ServerConfig {
+            token: Some("operator-token".to_owned()),
+            agent: None,
+            viewer_dir: None,
+        },
+    ));
+    let client = DaemonClient::new(url, "operator-token".to_owned()).unwrap();
+    let refused = client
+        .post_json(
+            "/sessions/direct-rdp%3A%2F%2F127.0.0.1%3A3389/dvc",
+            &json!({"channel": "RdpUse.Maintenance.v1", "op": {"type": "terminal_list"}}),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.contains("unknown field `channel`"), "{refused}");
+    server_handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_stdio_clipboard_and_retained_command_tools() {
     const TARGET: &str = "direct-rdp://127.0.0.1:3389";
     const CLIPBOARD_TEXT: &str = "mcp clipboard payload \u{2713}";

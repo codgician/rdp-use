@@ -576,60 +576,17 @@ async fn dispatch_tool(client: &DaemonClient, name: &str, args: Value) -> Value 
             Ok(v) => tool_text(&v),
             Err(e) => tool_error(e),
         },
-        "guest_info" => {
-            call_dvc(
-                client,
-                &args,
-                rdp_use_protocol::dvc::DVC_CHANNEL_MAINTENANCE,
-                json!({ "type": "guest_info" }),
-            )
-            .await
-        }
         "companion_bootstrap_stage" => match client.get_json("/companion/bootstrap-stage").await {
             Ok(v) => tool_text(&v),
             Err(e) => tool_error(e),
         },
-        "companion_update_status" => {
-            call_dvc(
-                client,
-                &args,
-                rdp_use_protocol::dvc::DVC_CHANNEL_MAINTENANCE,
-                json!({ "type": "update_status" }),
-            )
-            .await
-        }
-        "companion_update_activate" => {
-            let mut op = args.clone();
-            if let Some(obj) = op.as_object_mut() {
-                obj.remove("targetId");
-                obj.remove("requestId");
-                obj.insert("type".to_owned(), json!("update_activate"));
-            }
-            call_dvc(
-                client,
-                &args,
-                rdp_use_protocol::dvc::DVC_CHANNEL_MAINTENANCE,
-                op,
-            )
-            .await
-        }
-        "window_list" | "window_activate" | "window_state" | "command_run" | "command_read"
-        | "command_stdin" | "command_cancel" | "terminal_create" | "terminal_list"
-        | "terminal_read" | "terminal_control" | "terminal_input" | "terminal_resize"
-        | "terminal_close" | "file_read" | "file_list" | "file_write" => {
-            let mut op = args.clone();
-            if let Some(obj) = op.as_object_mut() {
-                obj.remove("targetId");
-                obj.remove("requestId");
-                obj.insert("type".to_owned(), json!(name));
-            }
-            call_dvc(
-                client,
-                &args,
-                rdp_use_protocol::dvc::DVC_CHANNEL_CONTROL,
-                op,
-            )
-            .await
+        "companion_update_status" => call_dvc(client, args, "update_status").await,
+        "companion_update_activate" => call_dvc(client, args, "update_activate").await,
+        "guest_info" | "window_list" | "window_activate" | "window_state" | "command_run"
+        | "command_read" | "command_stdin" | "command_cancel" | "terminal_create"
+        | "terminal_list" | "terminal_read" | "terminal_control" | "terminal_input"
+        | "terminal_resize" | "terminal_close" | "file_read" | "file_list" | "file_write" => {
+            call_dvc(client, args, name).await
         }
         "clipboard_read" => {
             let Some(target) = args.get("targetId").and_then(Value::as_str) else {
@@ -685,17 +642,23 @@ async fn dispatch_tool(client: &DaemonClient, name: &str, args: Value) -> Value 
     }
 }
 
-async fn call_dvc(client: &DaemonClient, args: &Value, channel: &str, op: Value) -> Value {
-    let Some(target) = args.get("targetId").and_then(Value::as_str) else {
+/// Sends a tool call to the guest as the companion operation `op_type`. The other
+/// arguments pass through unchanged; the daemon decides where the operation runs.
+async fn call_dvc(client: &DaemonClient, mut args: Value, op_type: &str) -> Value {
+    let Some(op) = args.as_object_mut() else {
         return tool_error("missing required argument: targetId");
     };
-    let request_id = args.get("requestId").and_then(Value::as_str);
-    let mut body = json!({ "channel": channel, "op": op });
+    let Some(Value::String(target)) = op.remove("targetId") else {
+        return tool_error("missing required argument: targetId");
+    };
+    let request_id = op.remove("requestId").filter(Value::is_string);
+    op.insert("type".to_owned(), json!(op_type));
+    let mut body = json!({ "op": args });
     if let Some(id) = request_id {
-        body["requestId"] = json!(id);
+        body["requestId"] = id;
     }
     match client
-        .post_json(&format!("/sessions/{}/dvc", encode_target(target)), &body)
+        .post_json(&format!("/sessions/{}/dvc", encode_target(&target)), &body)
         .await
     {
         Ok(v) => {

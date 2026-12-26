@@ -11,7 +11,6 @@ import {
 } from "@fluentui/react-icons";
 import type { ViewerApi } from "../api";
 import ui from "../styles/primitives.module.css";
-import { DVC_CHANNEL_CONTROL } from "../types";
 import type { TerminalHolder, TerminalReadResult, TerminalSummary } from "../types";
 import { shortTargetName, useWorkbench } from "../WorkbenchContext";
 import styles from "./TerminalsPanel.module.css";
@@ -70,13 +69,13 @@ class DvcError extends Error {
   }
 }
 
-async function controlOp<T>(
+async function guestOp<T>(
   ctx: SessionContext,
   op: Record<string, unknown>,
   signal?: AbortSignal,
   requestId?: string,
 ): Promise<T> {
-  const response = await ctx.api.dvcCall<T>(ctx.targetId, DVC_CHANNEL_CONTROL, op, requestId, signal);
+  const response = await ctx.api.dvcCall<T>(ctx.targetId, op, requestId, signal);
   if (response.status !== "ok" || response.result === undefined) {
     throw new DvcError(response.code ?? "internal", response.message ?? "Companion DVC call failed.");
   }
@@ -171,7 +170,7 @@ export function TerminalsPanel() {
       !signal?.aborted && sessionKeyRef.current === ctx.sessionKey && listRevisionRef.current === revision;
     if (!background) setLoadState("loading");
     try {
-      const result = await controlOp<{ terminals: TerminalSummary[] }>(ctx, { type: "terminal_list" }, signal);
+      const result = await guestOp<{ terminals: TerminalSummary[] }>(ctx, { type: "terminal_list" }, signal);
       if (!fresh()) return;
       const known = new Set(result.terminals.map((terminal) => terminal.terminalId));
       for (const terminalId of [...buffersRef.current.keys()]) {
@@ -224,7 +223,7 @@ export function TerminalsPanel() {
   const readOnce = useCallback(async (ctx: SessionContext, terminalId: string, signal: AbortSignal) => {
     const buffer = buffersRef.current.get(terminalId);
     try {
-      const result = await controlOp<TerminalReadResult>(
+      const result = await guestOp<TerminalReadResult>(
         ctx, { type: "terminal_read", terminalId, cursor: buffer?.cursor ?? 0 }, signal,
       );
       if (signal.aborted || sessionKeyRef.current !== ctx.sessionKey) return true;
@@ -339,7 +338,7 @@ export function TerminalsPanel() {
     setCreating(true);
     setNotice(undefined);
     try {
-      const created = await controlOp<Omit<TerminalSummary, "closed">>(
+      const created = await guestOp<Omit<TerminalSummary, "closed">>(
         ctx, { type: "terminal_create", ...NEW_TERMINAL_SIZE }, undefined, crypto.randomUUID(),
       );
       if (!isCurrent(ctx)) return;
@@ -363,7 +362,7 @@ export function TerminalsPanel() {
     const { terminalId } = terminal;
     const holder: TerminalHolder = terminal.holder === "human" ? "agent" : "human";
     void perform(ctx, async () => {
-      const result = await controlOp<{ terminalId: string; holder: TerminalHolder; epoch: number }>(
+      const result = await guestOp<{ terminalId: string; holder: TerminalHolder; epoch: number }>(
         ctx, { type: "terminal_control", terminalId, holder },
       );
       if (!isCurrent(ctx)) return;
@@ -379,7 +378,7 @@ export function TerminalsPanel() {
     if (!ctx) return;
     const { terminalId, epoch } = terminal;
     void perform(ctx, async () => {
-      await controlOp(ctx, { type: "terminal_close", terminalId, epoch });
+      await guestOp(ctx, { type: "terminal_close", terminalId, epoch });
       if (!isCurrent(ctx)) return;
       afterMutation(ctx);
       markClosed(terminalId);
@@ -391,7 +390,7 @@ export function TerminalsPanel() {
     if (!ctx) return;
     const { terminalId, epoch } = terminal;
     void perform(ctx, async () => {
-      await controlOp(ctx, { type: "terminal_input", terminalId, epoch, data });
+      await guestOp(ctx, { type: "terminal_input", terminalId, epoch, data });
       if (!isCurrent(ctx)) return;
       if (submittedDraft !== undefined) {
         // Clear only the originating terminal's draft, and only if it was not edited meanwhile.

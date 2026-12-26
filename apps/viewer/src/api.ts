@@ -131,14 +131,13 @@ export class ViewerApi {
 
   dvcCall<T = Record<string, unknown>>(
     targetId: string,
-    channel: string,
     op: Record<string, unknown>,
     requestId?: string,
     signal?: AbortSignal,
   ) {
     return this.request<DvcCallResponse<T>>(
       `${sessionPath(targetId)}/dvc`,
-      requestId === undefined ? { channel, op } : { channel, op, requestId },
+      { op, requestId },
       signal,
     );
   }

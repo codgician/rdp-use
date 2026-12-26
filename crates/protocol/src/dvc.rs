@@ -224,6 +224,36 @@ pub enum DvcOp {
 }
 
 impl DvcOp {
+    /// The channel that carries this operation. Callers name an operation, never a
+    /// channel, so this is the only place that routes one.
+    pub fn channel(&self) -> &'static str {
+        match self {
+            Self::Ping | Self::GuestInfo | Self::UpdateStatus | Self::UpdateActivate { .. } => {
+                DVC_CHANNEL_MAINTENANCE
+            }
+            Self::TunnelOpen { .. } | Self::TunnelData { .. } | Self::TunnelClose { .. } => {
+                DVC_CHANNEL_TUNNEL
+            }
+            Self::WindowList { .. }
+            | Self::WindowActivate { .. }
+            | Self::WindowState { .. }
+            | Self::CommandRun { .. }
+            | Self::CommandRead { .. }
+            | Self::CommandStdin { .. }
+            | Self::CommandCancel { .. }
+            | Self::TerminalCreate { .. }
+            | Self::TerminalList
+            | Self::TerminalRead { .. }
+            | Self::TerminalControl { .. }
+            | Self::TerminalInput { .. }
+            | Self::TerminalResize { .. }
+            | Self::TerminalClose { .. }
+            | Self::FileRead { .. }
+            | Self::FileList { .. }
+            | Self::FileWrite { .. } => DVC_CHANNEL_CONTROL,
+        }
+    }
+
     /// The operation's wire `type`.
     pub fn name(&self) -> &'static str {
         match self {

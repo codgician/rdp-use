@@ -15,7 +15,7 @@ use rdp_use_daemon::{
 use rdp_use_protocol::{
     BatchOutcome, CanonicalTarget, DesktopInputRequest, DesktopObserveRequest,
     DesktopObserveResponse, InputAction, MouseButton, RecordingDetail, Rect, SessionState,
-    dvc::{DVC_CHANNEL_CONTROL, DvcErrorCode, DvcOp, DvcPayload, TerminalHolder},
+    dvc::{DvcErrorCode, DvcOp, DvcPayload, TerminalHolder},
     ipc::DirectRdpAuth,
 };
 use serde_json::Value;
@@ -212,13 +212,7 @@ fn dvc(
     request_id: Option<&str>,
 ) -> Result<Value, DvcErrorCode> {
     let response = beacon.require(
-        core.dvc_call(
-            target,
-            caller,
-            DVC_CHANNEL_CONTROL.to_owned(),
-            op,
-            request_id.map(str::to_owned),
-        ),
+        core.dvc_call(target, caller, op, request_id.map(str::to_owned)),
         "dispatch companion operation through the daemon",
     );
     match response.payload {
@@ -976,7 +970,6 @@ fn takeover_turns_away_only_the_agent_actions_that_collide() {
         core.dvc_call(
             target,
             Caller::Agent,
-            DVC_CHANNEL_CONTROL.to_owned(),
             DvcOp::WindowActivate {
                 window_ref: "0x1".to_owned(),
             },
@@ -1347,7 +1340,6 @@ fn retained_commands_and_terminal_authority_over_daemon_dvc() {
     let forged = core.dvc_call(
         target,
         Caller::Agent,
-        DVC_CHANNEL_CONTROL.to_owned(),
         DvcOp::TerminalControl {
             terminal_id: terminal_id.clone(),
             holder: TerminalHolder::Human,

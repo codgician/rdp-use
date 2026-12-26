@@ -922,7 +922,6 @@ async fn input(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DvcCallBody {
-    channel: String,
     #[serde(default)]
     request_id: Option<String>,
     op: rdp_use_protocol::dvc::DvcOp,
@@ -936,13 +935,7 @@ async fn dvc_call(
 ) -> Result<impl IntoResponse, DaemonError> {
     let target = target(&value, &access)?;
     let response = blocking(Arc::clone(&state.core), move |core| {
-        core.dvc_call(
-            &target,
-            access.caller,
-            request.channel,
-            request.op,
-            request.request_id,
-        )
+        core.dvc_call(&target, access.caller, request.op, request.request_id)
     })
     .await?;
     Ok(Json(response))

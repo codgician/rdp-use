@@ -89,8 +89,7 @@ impl CompanionCore {
 
     /// Handles a DVC request using the default/shared epoch (for unit tests).
     pub fn handle(&mut self, req: DvcRequest) -> DvcResponse {
-        let channel = default_channel_for_op(&req.op);
-        self.handle_on(channel, req)
+        self.handle_on(req.op.channel(), req)
     }
 
     /// Handles a DVC request fenced against `channel`'s own independent epoch.
@@ -355,18 +354,6 @@ impl CompanionCore {
                 }
             }
         }
-    }
-}
-
-fn default_channel_for_op(op: &DvcOp) -> &'static str {
-    match op {
-        DvcOp::Ping | DvcOp::GuestInfo | DvcOp::UpdateStatus | DvcOp::UpdateActivate { .. } => {
-            DVC_CHANNEL_MAINTENANCE
-        }
-        DvcOp::TunnelOpen { .. } | DvcOp::TunnelData { .. } | DvcOp::TunnelClose { .. } => {
-            DVC_CHANNEL_TUNNEL
-        }
-        _ => DVC_CHANNEL_CONTROL,
     }
 }
 

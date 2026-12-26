@@ -405,9 +405,9 @@ impl Worker {
 
     pub(crate) fn dvc_call(
         &mut self,
-        channel: String,
         request: rdp_use_protocol::dvc::DvcRequest,
     ) -> Result<rdp_use_protocol::dvc::DvcResponse, WorkerError> {
+        let channel = request.op.channel().to_owned();
         match self.exchange_with_timeout(
             DVC_REPLY_TIMEOUT,
             |request_id, session_id, generation| WorkerRequest::DvcCall {

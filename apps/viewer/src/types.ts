@@ -118,8 +118,6 @@ export interface DvcCallResponse<T = Record<string, unknown>> {
   message?: string;
 }
 
-export const DVC_CHANNEL_CONTROL = "RdpUse.Control.v1";
-
 export type TerminalHolder = "human" | "agent";
 
 // Result shapes of the companion `terminal_list` / `terminal_read` operations.

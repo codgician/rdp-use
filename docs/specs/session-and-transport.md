@@ -27,7 +27,7 @@ The local daemon owns session state, authority, and the credential vault. The tr
 
 Each FreeRDP worker runs in a separate process over private IPC using a versioned handshake, bounded message framing, session and generation IDs, and per-request IDs. For `avd-devbox`, the worker receives only short-lived connection material (never the refresh token or private proof-of-possession key). For `direct-rdp`, the worker is permitted transient in-memory access to the target's NLA credential solely for the handshake and must never log or persist it. The IPC protocol explicitly separates worker startup from authenticated RDP connection, emits framebuffer and connection-state events, distinguishes input enqueue from FreeRDP handoff, and treats protocol mismatch or unexpected EOF as an immediate session interruption. A worker crash ends only the affected session; the daemon, vault, and other sessions remain available.
 
-Terminal/control and maintenance/update use independent dynamic virtual channels (DVCs) with bounded frames. Events from an old channel epoch cannot close, reopen, or deliver data into a replacement channel.
+Terminal/control and maintenance/update use independent dynamic virtual channels (DVCs) with bounded frames. Events from an old channel epoch cannot close, reopen, or deliver data into a replacement channel. Clients name a guest operation, never a channel: the daemon picks the channel from the operation and rejects a request that names one.
 
 ## session-companion-bootstrap
 

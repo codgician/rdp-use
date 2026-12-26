@@ -14,10 +14,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use rdp_use_protocol::{
-    CanonicalTarget,
-    dvc::{DVC_CHANNEL_CONTROL, DVC_CHANNEL_MAINTENANCE},
-};
+use rdp_use_protocol::CanonicalTarget;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -487,14 +484,9 @@ impl Run<'_> {
     }
 
     /// `POST /sessions/:target/dvc`; returns the companion `result` or its error.
-    async fn dvc(
-        &self,
-        channel: &str,
-        op: Value,
-        request_id: Option<&str>,
-    ) -> Result<Value, String> {
+    async fn guest_op_as(&self, op: Value, request_id: Option<&str>) -> Result<Value, String> {
         let op_type = op["type"].as_str().unwrap_or_default().to_owned();
-        let mut body = json!({ "channel": channel, "op": op });
+        let mut body = json!({ "op": op });
         if let Some(id) = request_id {
             body["requestId"] = json!(id);
         }
@@ -512,17 +504,12 @@ impl Run<'_> {
         ))
     }
 
-    async fn control(&self, op: Value) -> Result<Value, String> {
-        self.dvc(DVC_CHANNEL_CONTROL, op, None).await
+    async fn guest_op(&self, op: Value) -> Result<Value, String> {
+        self.guest_op_as(op, None).await
     }
 
     async fn guest_info(&self) -> Result<Value, String> {
-        self.dvc(
-            DVC_CHANNEL_MAINTENANCE,
-            json!({ "type": "guest_info" }),
-            None,
-        )
-        .await
+        self.guest_op(json!({ "type": "guest_info" })).await
     }
 
     async fn guest_is_windows(&self) -> Result<bool, String> {
@@ -695,7 +682,7 @@ async fn file_roundtrip(run: &mut Run<'_>, options: &EvalOptions) -> Result<(), 
     );
 
     let written = run
-        .control(json!({
+        .guest_op(json!({
             "type": "file_write",
             "path": file_path,
             "offset": 0,
@@ -710,7 +697,7 @@ async fn file_roundtrip(run: &mut Run<'_>, options: &EvalOptions) -> Result<(), 
     }
 
     let read = run
-        .control(json!({
+        .guest_op(json!({
             "type": "file_read",
             "path": file_path,
             "offset": 0,
@@ -733,7 +720,7 @@ async fn file_roundtrip(run: &mut Run<'_>, options: &EvalOptions) -> Result<(), 
     );
 
     let listing = run
-        .control(json!({ "type": "file_list", "path": dir, "limit": 16 }))
+        .guest_op(json!({ "type": "file_list", "path": dir, "limit": 16 }))
         .await?;
     let listed = listing["entries"].as_array().is_some_and(|entries| {
         entries
@@ -752,9 +739,7 @@ async fn file_roundtrip(run: &mut Run<'_>, options: &EvalOptions) -> Result<(), 
 async fn terminal_control_readback(run: &mut Run<'_>) -> Result<(), String> {
     let request_id = format!("eval-terminal-{}", Uuid::new_v4().simple());
     let create = json!({ "type": "terminal_create", "cols": 120, "rows": 30 });
-    let first = run
-        .dvc(DVC_CHANNEL_CONTROL, create.clone(), Some(&request_id))
-        .await?;
+    let first = run.guest_op_as(create.clone(), Some(&request_id)).await?;
     let terminal_id = first["terminalId"]
         .as_str()
         .ok_or("terminal_create returned no terminalId")?
@@ -767,7 +752,9 @@ async fn terminal_control_readback(run: &mut Run<'_>) -> Result<(), String> {
     let reader: &Run<'_> = run;
     let cleanup = async {
         reader
-            .control(json!({ "type": "terminal_close", "terminalId": terminal_id, "epoch": epoch }))
+            .guest_op(
+                json!({ "type": "terminal_close", "terminalId": terminal_id, "epoch": epoch }),
+            )
             .await?;
         terminal_entries(reader, &terminal_id).await
     }
@@ -793,9 +780,7 @@ async fn terminal_steps(
     terminal_id: &str,
     epoch: &mut u64,
 ) -> Result<(), String> {
-    let retry = run
-        .dvc(DVC_CHANNEL_CONTROL, create, Some(request_id))
-        .await?;
+    let retry = run.guest_op_as(create, Some(request_id)).await?;
     let listed = terminal_entries(run, terminal_id).await?;
     run.check(
         "terminal_create_idempotent",
@@ -809,9 +794,9 @@ async fn terminal_steps(
     );
 
     let grant = |holder: &str| json!({ "type": "terminal_control", "terminalId": terminal_id, "holder": holder });
-    let control = run.control(grant("agent")).await?;
+    let control = run.guest_op(grant("agent")).await?;
     *epoch = control["epoch"].as_u64().unwrap_or(*epoch);
-    let claimed = run.control(grant("human")).await;
+    let claimed = run.guest_op(grant("human")).await;
     let listed = terminal_entries(run, terminal_id).await?;
     run.check(
         "terminal_agent_grant",
@@ -830,7 +815,7 @@ async fn terminal_steps(
     );
 
     let probe = unique_marker("term");
-    run.control(json!({
+    run.guest_op(json!({
         "type": "terminal_input",
         "terminalId": terminal_id,
         "epoch": *epoch,
@@ -842,7 +827,7 @@ async fn terminal_steps(
     let mut cursor = 0;
     for _ in 0..POLL_ATTEMPTS {
         let read = run
-            .control(
+            .guest_op(
                 json!({ "type": "terminal_read", "terminalId": terminal_id, "cursor": cursor }),
             )
             .await?;
@@ -864,7 +849,7 @@ async fn terminal_steps(
 
 /// `terminal_list` entries carrying `terminal_id`.
 async fn terminal_entries(run: &Run<'_>, terminal_id: &str) -> Result<Vec<Value>, String> {
-    let mut list = run.control(json!({ "type": "terminal_list" })).await?;
+    let mut list = run.guest_op(json!({ "type": "terminal_list" })).await?;
     let Value::Array(terminals) = list["terminals"].take() else {
         return Err("terminal_list returned no terminals array".to_owned());
     };
@@ -922,7 +907,7 @@ async fn run_command(run: &Run<'_>, executable: &str, args: Vec<String>) -> Resu
         "limited"
     };
     let started = run
-        .control(json!({
+        .guest_op(json!({
             "type": "command_run",
             "executable": executable,
             "args": args,
@@ -939,7 +924,7 @@ async fn run_command(run: &Run<'_>, executable: &str, args: Vec<String>) -> Resu
     let mut read = Value::Null;
     for _ in 0..POLL_ATTEMPTS {
         read = run
-            .control(json!({ "type": "command_read", "runId": run_id, "cursor": 0 }))
+            .guest_op(json!({ "type": "command_read", "runId": run_id, "cursor": 0 }))
             .await?;
         if read["running"] == false && read["outputComplete"] == true {
             break;
