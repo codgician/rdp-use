@@ -1,0 +1,198 @@
+{
+  "$schema": "https://tr.designtokens.org/format/",
+  "meta": {
+    "description": "Fluent 2 Calm Workbench semantic design tokens (W3C DTCG single source of truth)"
+  },
+  "themes": {
+    "dark": {
+      "colorScheme": { "$value": "dark", "$type": "other" },
+      "surface": {
+        "workspace": { "$value": "#141414", "$type": "color" },
+        "panel": { "$value": "#1c1c1c", "$type": "color" },
+        "subtle": { "$value": "#181818", "$type": "color" },
+        "raised": { "$value": "#242424", "$type": "color" },
+        "hover": { "$value": "#2e2e2e", "$type": "color" },
+        "pressed": { "$value": "#383838", "$type": "color" },
+        "display": { "$value": "#0a0a0a", "$type": "color" },
+        "selected": { "$value": "#1d2d40", "$type": "color" }
+      },
+      "border": {
+        "subtle": { "$value": "rgba(255, 255, 255, 0.06)", "$type": "color" },
+        "panel": { "$value": "rgba(255, 255, 255, 0.09)", "$type": "color" },
+        "strong": { "$value": "rgba(255, 255, 255, 0.16)", "$type": "color" },
+        "active": { "$value": "#479ef5", "$type": "color" }
+      },
+      "shadow": {
+        "panel": { "$value": "none", "$type": "shadow" },
+        "dialog": { "$value": "0 20px 56px rgba(0, 0, 0, 0.52)", "$type": "shadow" },
+        "floating": { "$value": "0 12px 32px rgba(0, 0, 0, 0.4)", "$type": "shadow" }
+      },
+      "text": {
+        "primary": { "$value": "#f5f5f5", "$type": "color" },
+        "secondary": { "$value": "#c2c2c2", "$type": "color" },
+        "muted": { "$value": "#949494", "$type": "color" },
+        "on-accent": { "$value": "#0b1929", "$type": "color" }
+      },
+      "accent": {
+        "default": { "$value": "#479ef5", "$type": "color" },
+        "hover": { "$value": "#62abf5", "$type": "color" },
+        "surface": { "$value": "rgba(71, 158, 245, 0.14)", "$type": "color" }
+      },
+      "status": {
+        "ok": { "$value": "#54b054", "$type": "color" },
+        "ok-surface": { "$value": "rgba(84, 176, 84, 0.14)", "$type": "color" },
+        "warn": { "$value": "#f2b84b", "$type": "color" },
+        "warn-surface": { "$value": "rgba(242, 184, 75, 0.14)", "$type": "color" },
+        "error": { "$value": "#f1707b", "$type": "color" },
+        "error-surface": { "$value": "rgba(241, 112, 123, 0.14)", "$type": "color" },
+        "private": { "$value": "#c79df5", "$type": "color" },
+        "private-surface": { "$value": "rgba(199, 157, 245, 0.14)", "$type": "color" }
+      },
+      "overlay": {
+        "click": { "$value": "#60a5fa", "$type": "color" },
+        "click-blocked": { "$value": "#f87171", "$type": "color" },
+        "uia": { "$value": "#c084fc", "$type": "color" },
+        "uia-fill": { "$value": "rgba(192, 132, 252, 0.16)", "$type": "color" },
+        "crop": { "$value": "#fbbf24", "$type": "color" },
+        "crop-fill": { "$value": "rgba(251, 191, 36, 0.16)", "$type": "color" },
+        "halo": { "$value": "rgba(0, 0, 0, 0.8)", "$type": "color" },
+        "shadow": { "$value": "rgba(0, 0, 0, 0.65)", "$type": "color" }
+      },
+      "dialog": {
+        "scrim": { "$value": "rgba(0, 0, 0, 0.64)", "$type": "color" }
+      }
+    },
+    "light": {
+      "colorScheme": { "$value": "light", "$type": "other" },
+      "surface": {
+        "workspace": { "$value": "#f3f3f3", "$type": "color" },
+        "panel": { "$value": "#ffffff", "$type": "color" },
+        "subtle": { "$value": "#fafafa", "$type": "color" },
+        "raised": { "$value": "#f5f5f5", "$type": "color" },
+        "hover": { "$value": "#ebebeb", "$type": "color" },
+        "pressed": { "$value": "#e0e0e0", "$type": "color" },
+        "display": { "$value": "#e5e5e5", "$type": "color" },
+        "selected": { "$value": "#ebf3fc", "$type": "color" }
+      },
+      "border": {
+        "subtle": { "$value": "rgba(0, 0, 0, 0.06)", "$type": "color" },
+        "panel": { "$value": "rgba(0, 0, 0, 0.09)", "$type": "color" },
+        "strong": { "$value": "rgba(0, 0, 0, 0.16)", "$type": "color" },
+        "active": { "$value": "#0f6cbd", "$type": "color" }
+      },
+      "shadow": {
+        "panel": { "$value": "0 1px 2px rgba(0, 0, 0, 0.05), 0 0 2px rgba(0, 0, 0, 0.03)", "$type": "shadow" },
+        "dialog": { "$value": "0 20px 56px rgba(0, 0, 0, 0.22)", "$type": "shadow" },
+        "floating": { "$value": "0 12px 32px rgba(0, 0, 0, 0.18)", "$type": "shadow" }
+      },
+      "text": {
+        "primary": { "$value": "#1a1a1a", "$type": "color" },
+        "secondary": { "$value": "#4a4a4a", "$type": "color" },
+        "muted": { "$value": "#616161", "$type": "color" },
+        "on-accent": { "$value": "#ffffff", "$type": "color" }
+      },
+      "accent": {
+        "default": { "$value": "#0f6cbd", "$type": "color" },
+        "hover": { "$value": "#115ea3", "$type": "color" },
+        "surface": { "$value": "rgba(15, 108, 189, 0.1)", "$type": "color" }
+      },
+      "status": {
+        "ok": { "$value": "#107c10", "$type": "color" },
+        "ok-surface": { "$value": "rgba(16, 124, 16, 0.1)", "$type": "color" },
+        "warn": { "$value": "#9c4e05", "$type": "color" },
+        "warn-surface": { "$value": "rgba(180, 93, 9, 0.11)", "$type": "color" },
+        "error": { "$value": "#c42b1c", "$type": "color" },
+        "error-surface": { "$value": "rgba(196, 43, 28, 0.1)", "$type": "color" },
+        "private": { "$value": "#6b38b8", "$type": "color" },
+        "private-surface": { "$value": "rgba(107, 56, 184, 0.1)", "$type": "color" }
+      },
+      "overlay": {
+        "click": { "$value": "#2563eb", "$type": "color" },
+        "click-blocked": { "$value": "#dc2626", "$type": "color" },
+        "uia": { "$value": "#7c3aed", "$type": "color" },
+        "uia-fill": { "$value": "rgba(124, 58, 237, 0.14)", "$type": "color" },
+        "crop": { "$value": "#d97706", "$type": "color" },
+        "crop-fill": { "$value": "rgba(217, 119, 6, 0.14)", "$type": "color" },
+        "halo": { "$value": "rgba(0, 0, 0, 0.72)", "$type": "color" },
+        "shadow": { "$value": "rgba(0, 0, 0, 0.4)", "$type": "color" }
+      },
+      "dialog": {
+        "scrim": { "$value": "rgba(0, 0, 0, 0.42)", "$type": "color" }
+      }
+    }
+  },
+  "shared": {
+    "font": {
+      "ui": { "$value": "\"Inter Variable\", \"Inter\", system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif", "$type": "fontFamily" },
+      "mono": { "$value": "\"JetBrains Mono Variable\", \"JetBrains Mono\", \"Cascadia Mono\", \"SF Mono\", ui-monospace, monospace", "$type": "fontFamily" }
+    },
+    "font-size": {
+      "micro": { "$value": "0.6875rem", "$type": "dimension" },
+      "caption": { "$value": "0.75rem", "$type": "dimension" },
+      "control": { "$value": "0.75rem", "$type": "dimension" },
+      "body": { "$value": "0.8125rem", "$type": "dimension" },
+      "heading": { "$value": "0.875rem", "$type": "dimension" },
+      "title": { "$value": "1rem", "$type": "dimension" }
+    },
+    "font-weight": {
+      "regular": { "$value": "400", "$type": "fontWeight" },
+      "medium": { "$value": "500", "$type": "fontWeight" },
+      "semibold": { "$value": "600", "$type": "fontWeight" },
+      "bold": { "$value": "700", "$type": "fontWeight" }
+    },
+    "line-height": {
+      "tight": { "$value": "1.25", "$type": "number" },
+      "ui": { "$value": "1.42", "$type": "number" },
+      "relaxed": { "$value": "1.55", "$type": "number" }
+    },
+    "tracking": {
+      "label": { "$value": "0.05em", "$type": "dimension" }
+    },
+    "radius": {
+      "xs": { "$value": "2px", "$type": "dimension" },
+      "control": { "$value": "4px", "$type": "dimension" },
+      "panel": { "$value": "8px", "$type": "dimension" },
+      "dialog": { "$value": "10px", "$type": "dimension" },
+      "badge": { "$value": "999px", "$type": "dimension" }
+    },
+    "ease": {
+      "fluent": { "$value": "cubic-bezier(0.1, 0.9, 0.2, 1)", "$type": "cubicBezier" }
+    },
+    "duration": {
+      "fast": { "$value": "150ms", "$type": "duration" },
+      "normal": { "$value": "220ms", "$type": "duration" }
+    },
+    "space": {
+      "0": { "$value": "0px", "$type": "dimension" },
+      "1": { "$value": "4px", "$type": "dimension" },
+      "2": { "$value": "8px", "$type": "dimension" },
+      "3": { "$value": "12px", "$type": "dimension" },
+      "4": { "$value": "16px", "$type": "dimension" },
+      "5": { "$value": "20px", "$type": "dimension" },
+      "6": { "$value": "24px", "$type": "dimension" },
+      "8": { "$value": "32px", "$type": "dimension" }
+    },
+    "size": {
+      "border": { "$value": "1px", "$type": "dimension" },
+      "focus-ring": { "$value": "2px", "$type": "dimension" },
+      "focus-offset": { "$value": "2px", "$type": "dimension" },
+      "status-dot": { "$value": "6px", "$type": "dimension" },
+      "control": { "$value": "28px", "$type": "dimension" },
+      "control-sm": { "$value": "24px", "$type": "dimension" },
+      "topbar": { "$value": "36px", "$type": "dimension" },
+      "tabbar": { "$value": "32px", "$type": "dimension" },
+      "commandbar": { "$value": "34px", "$type": "dimension" },
+      "step-id": { "$value": "2.25rem", "$type": "dimension" },
+      "dialog-sm": { "$value": "28rem", "$type": "dimension" },
+      "dialog-md": { "$value": "33rem", "$type": "dimension" },
+      "target-select": { "$value": "17rem", "$type": "dimension" },
+      "overlay-stroke": { "$value": "2px", "$type": "dimension" }
+    },
+    "z": {
+      "base": { "$value": "0", "$type": "number" },
+      "sticky": { "$value": "10", "$type": "number" },
+      "overlay": { "$value": "20", "$type": "number" },
+      "dock-overlay": { "$value": "999", "$type": "number" }
+    }
+  }
+}

@@ -1,0 +1,32 @@
+// Generated from src/components/DesktopCanvas.module.css — DO NOT EDIT DIRECTLY.
+declare const styles: {
+  readonly "alertSlot": string;
+  readonly "commandBar": string;
+  readonly "controls": string;
+  readonly "desktop": string;
+  readonly "display": string;
+  readonly "footer": string;
+  readonly "identity": string;
+  readonly "interruptedBanner": string;
+  readonly "onboardingCard": string;
+  readonly "onboardingCopy": string;
+  readonly "onboardingIcon": string;
+  readonly "onboardingPanel": string;
+  readonly "onboardingTitle": string;
+  readonly "overlayClick": string;
+  readonly "overlayCrop": string;
+  readonly "overlayGroup": string;
+  readonly "overlaySwatch": string;
+  readonly "overlayToggle": string;
+  readonly "overlayUia": string;
+  readonly "reconnectingBanner": string;
+  readonly "resolution": string;
+  readonly "screenFrame": string;
+  readonly "screenMedia": string;
+  readonly "screenMessage": string;
+  readonly "screenOverlay": string;
+  readonly "sessionTitle": string;
+  readonly "stage": string;
+  readonly "takeoverBtn": string;
+};
+export default styles;

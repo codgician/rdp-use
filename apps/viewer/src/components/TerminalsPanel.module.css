@@ -1,0 +1,92 @@
+/* Fluent 2 interactive ConPTY Terminals panel */
+
+.commandBar {
+  flex-wrap: wrap;
+}
+
+.terminalList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.terminalButton {
+  gap: var(--space-2);
+  background-color: var(--surface-subtle);
+  border-color: var(--border-subtle);
+}
+
+.terminalButton[aria-pressed="true"] {
+  background-color: var(--surface-selected);
+  border-color: var(--border-active);
+}
+
+.terminalId {
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-semibold);
+  color: var(--text-primary);
+}
+
+.statusBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: var(--size-border) solid var(--border-subtle);
+  border-radius: var(--radius-panel);
+  background-color: var(--surface-subtle);
+}
+
+.outputFrame {
+  position: relative;
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Floats over the log tail; outranks the shared quiet button's transparent fill. */
+.outputFrame > .jumpButton {
+  position: absolute;
+  inset-block-end: var(--space-2);
+  inset-inline-end: var(--space-3);
+  z-index: var(--z-sticky);
+  background-color: var(--surface-raised);
+  border-color: var(--border-subtle);
+  box-shadow: var(--shadow-floating);
+}
+
+.output {
+  flex: 1 0 auto;
+  min-height: calc(var(--size-control) * 4);
+  max-height: calc(var(--size-control) * 14);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow: auto;
+  border: var(--size-border) solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-display);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-ui);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.inputBar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.inputLine {
+  flex: 1;
+  min-width: 0;
+}

@@ -1,0 +1,130 @@
+/* Base resets, global element defaults, and Dockview container bindings.
+ * All component-specific styling lives in scoped `*.module.css` files. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+body > div {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background-color: var(--surface-workspace);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-height: var(--size-control);
+  padding: 0 var(--space-2);
+  border: var(--size-border) solid var(--border-panel);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-raised);
+  color: var(--text-primary);
+  font-size: var(--font-size-control);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) var(--ease-fluent),
+    border-color var(--duration-fast) var(--ease-fluent),
+    color var(--duration-fast) var(--ease-fluent);
+}
+
+button:hover:not(:disabled) {
+  background-color: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+button:active:not(:disabled) {
+  background-color: var(--surface-pressed);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+summary:focus-visible,
+[tabindex="0"]:focus-visible {
+  outline: var(--size-focus-ring) solid var(--border-active);
+  outline-offset: var(--size-focus-offset);
+}
+
+input,
+select {
+  min-height: var(--size-control);
+  padding: 0 var(--space-2);
+  border: var(--size-border) solid var(--border-panel);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-subtle);
+  color: var(--text-primary);
+  font-size: var(--font-size-control);
+  transition: border-color var(--duration-fast) var(--ease-fluent);
+}
+
+input:hover:not(:disabled),
+select:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+input::placeholder {
+  color: var(--text-muted);
+}
+
+code {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+}
+
+/* Fluent 2 subtle Dockview panel framing */
+.dockview-theme-fluent .dv-groupview {
+  background-color: var(--surface-panel);
+  box-shadow: var(--shadow-panel);
+}
+
+.dockview-theme-fluent .dv-tabs-and-actions-container {
+  border-bottom: var(--size-border) solid var(--border-subtle);
+}
+
+.dockview-theme-fluent .dv-tab {
+  padding: 0 var(--space-3);
+  border-right: var(--size-border) solid var(--border-subtle);
+}
+
+.dockview-theme-fluent .dv-active-tab {
+  border-bottom: var(--size-focus-ring) solid var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms;
+    animation-duration: 0ms;
+  }
+}

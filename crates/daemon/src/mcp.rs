@@ -1,0 +1,1114 @@
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+const PROTOCOL_VERSION: &str = "2025-03-26";
+const SERVER_NAME: &str = "rdp-use";
+const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DaemonStateFile {
+    pub url: String,
+    pub token: String,
+    pub pid: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct McpConfig {
+    pub daemon_url: Option<String>,
+    pub token: Option<String>,
+    pub state_dir: PathBuf,
+    pub autostart: bool,
+    pub extra_daemon_args: Vec<String>,
+}
+
+pub fn default_state_dir() -> PathBuf {
+    if let Some(dir) = env::var_os("RDP_USE_STATE_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    #[cfg(windows)]
+    if let Some(local) = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        return PathBuf::from(local).join("rdp-use");
+    }
+    if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home).join(".local/share/rdp-use");
+    }
+    env::temp_dir().join("rdp-use")
+}
+
+pub fn state_file_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("daemon.json")
+}
+
+pub fn write_daemon_state(state_dir: &Path, state: &DaemonStateFile) -> io::Result<()> {
+    fs::create_dir_all(state_dir)?;
+    let path = state_file_path(state_dir);
+    let data = serde_json::to_vec_pretty(state)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    let tmp = state_dir.join(format!("daemon.{}.tmp", std::process::id()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true).mode(0o600);
+        let mut file = opts.open(&tmp)?;
+        io::Write::write_all(&mut file, &data)?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(&tmp, &data)?;
+    }
+    fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+pub fn read_daemon_state(state_dir: &Path) -> Option<DaemonStateFile> {
+    let raw = fs::read_to_string(state_file_path(state_dir)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub struct DaemonClient {
+    http: Client,
+    base_url: String,
+    token: String,
+}
+
+impl DaemonClient {
+    pub fn new(base_url: String, token: String) -> Result<Self, String> {
+        let http = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(120))
+            .build()
+            .map_err(|e| format!("failed to build HTTP client: {e}"))?;
+        Ok(Self {
+            http,
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            token,
+        })
+    }
+
+    pub async fn connect_or_start(config: &McpConfig) -> Result<Self, String> {
+        let probe_http = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .map_err(|e| format!("failed to build probe client: {e}"))?;
+
+        if let Some(url) = &config.daemon_url {
+            let token = config
+                .token
+                .clone()
+                .or_else(|| read_daemon_state(&config.state_dir).map(|s| s.token))
+                .ok_or_else(|| {
+                    "missing daemon bearer token (pass --token or set RDP_USE_TOKEN)".to_owned()
+                })?;
+            let client = Self::new(url.clone(), token)?;
+            client.ping(&probe_http).await?;
+            return Ok(client);
+        }
+
+        if let Some(saved) = read_daemon_state(&config.state_dir) {
+            let token = config.token.clone().unwrap_or(saved.token);
+            let client = Self::new(saved.url, token)?;
+            if client.ping(&probe_http).await.is_ok() {
+                return Ok(client);
+            }
+        }
+
+        if !config.autostart {
+            return Err(
+                "local rdp-use daemon is not running (run `rdp-use daemon` or omit --no-autostart)"
+                    .to_owned(),
+            );
+        }
+
+        let exe = env::current_exe().map_err(|e| format!("cannot locate rdp-use binary: {e}"))?;
+        let mut cmd = Command::new(exe);
+        cmd.arg("daemon")
+            .arg("--listen")
+            .arg("127.0.0.1:0")
+            .env("RDP_USE_STATE_DIR", &config.state_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for arg in &config.extra_daemon_args {
+            cmd.arg(arg);
+        }
+        if let Some(token) = &config.token {
+            cmd.env("RDP_USE_TOKEN", token);
+        }
+        cmd.spawn()
+            .map_err(|e| format!("failed to auto-start rdp-use daemon: {e}"))?;
+
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            if let Some(saved) = read_daemon_state(&config.state_dir) {
+                let token = config.token.clone().unwrap_or(saved.token);
+                let client = Self::new(saved.url, token)?;
+                if client.ping(&probe_http).await.is_ok() {
+                    return Ok(client);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+        Err("timed out waiting for auto-started rdp-use daemon to become ready".to_owned())
+    }
+
+    async fn ping(&self, probe: &Client) -> Result<(), String> {
+        let resp = probe
+            .get(format!("{}/api/v1/sessions", self.base_url))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|e| format!("daemon unreachable at {}: {e}", self.base_url))?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            Err(format!("daemon rejected probe with HTTP {}", resp.status()))
+        }
+    }
+
+    pub async fn get_json(&self, path: &str) -> Result<Value, String> {
+        let resp = self
+            .http
+            .get(format!("{}/api/v1{path}", self.base_url))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|e| format!("daemon request failed: {e}"))?;
+        decode_response(resp).await
+    }
+
+    pub async fn post_json(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let resp = self
+            .http
+            .post(format!("{}/api/v1{path}", self.base_url))
+            .bearer_auth(&self.token)
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| format!("daemon request failed: {e}"))?;
+        decode_response(resp).await
+    }
+
+    pub async fn delete_json(&self, path: &str) -> Result<Value, String> {
+        let resp = self
+            .http
+            .delete(format!("{}/api/v1{path}", self.base_url))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|e| format!("daemon request failed: {e}"))?;
+        decode_response(resp).await
+    }
+}
+
+async fn decode_response(resp: reqwest::Response) -> Result<Value, String> {
+    let status = resp.status();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("failed reading daemon response: {e}"))?;
+    let parsed: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "raw": text }));
+    if status.is_success() {
+        Ok(parsed)
+    } else {
+        Err(serde_json::to_string(&parsed).unwrap_or(text))
+    }
+}
+
+#[derive(Deserialize)]
+struct JsonRpcRequest {
+    #[allow(dead_code)]
+    jsonrpc: Option<String>,
+    id: Option<Value>,
+    method: String,
+    #[serde(default)]
+    params: Value,
+}
+
+pub async fn run_stdio_server(client: DaemonClient) -> io::Result<()> {
+    let stdin = tokio::io::stdin();
+    let stdout = tokio::io::stdout();
+    run_mcp_loop(client, BufReader::new(stdin), stdout).await
+}
+
+pub async fn run_mcp_loop<R, W>(
+    client: DaemonClient,
+    mut reader: R,
+    mut writer: W,
+) -> io::Result<()>
+where
+    R: AsyncBufReadExt + Unpin,
+    W: AsyncWriteExt + Unpin,
+{
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).await?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: JsonRpcRequest = match serde_json::from_str(trimmed) {
+            Ok(req) => req,
+            Err(err) => {
+                write_json_line(
+                    &mut writer,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": { "code": -32700, "message": format!("parse error: {err}") }
+                    }),
+                )
+                .await?;
+                continue;
+            }
+        };
+
+        // JSON-RPC notifications (no `id`) must not receive a response.
+        let Some(id) = req.id else {
+            continue;
+        };
+
+        let response = match req.method.as_str() {
+            "initialize" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": SERVER_NAME, "version": SERVER_VERSION }
+                }
+            }),
+            "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+            "tools/list" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "tools": tool_definitions() }
+            }),
+            "tools/call" => {
+                let name = req
+                    .params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let arguments = req
+                    .params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let result = dispatch_tool(&client, name, arguments).await;
+                json!({ "jsonrpc": "2.0", "id": id, "result": result })
+            }
+            other => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": format!("method not found: {other}") }
+            }),
+        };
+        write_json_line(&mut writer, &response).await?;
+    }
+    Ok(())
+}
+
+async fn write_json_line<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    value: &Value,
+) -> io::Result<()> {
+    let mut bytes =
+        serde_json::to_vec(value).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    bytes.push(b'\n');
+    writer.write_all(&bytes).await?;
+    writer.flush().await
+}
+
+fn encode_target(target_id: &str) -> String {
+    percent_encoding::utf8_percent_encode(target_id, percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+
+fn tool_error(message: impl Into<String>) -> Value {
+    json!({
+        "isError": true,
+        "content": [{ "type": "text", "text": message.into() }]
+    })
+}
+
+fn tool_text(value: &Value) -> Value {
+    let text = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
+    json!({
+        "content": [{ "type": "text", "text": text }]
+    })
+}
+
+async fn dispatch_tool(client: &DaemonClient, name: &str, args: Value) -> Value {
+    match name {
+        "session_list" => match client.get_json("/sessions").await {
+            Ok(v) => tool_text(&v),
+            Err(e) => tool_error(e),
+        },
+        "session_open" => match client.post_json("/sessions/open", &args).await {
+            Ok(v) => tool_text(&v),
+            Err(e) => tool_error(e),
+        },
+        "session_close" => {
+            let Some(target) = args.get("targetId").and_then(Value::as_str) else {
+                return tool_error("missing required argument: targetId");
+            };
+            match client
+                .post_json(
+                    &format!("/sessions/{}/close", encode_target(target)),
+                    &json!({}),
+                )
+                .await
+            {
+                Ok(v) => tool_text(&v),
+                Err(e) => tool_error(e),
+            }
+        }
+        "desktop_observe" => {
+            let Some(target) = args.get("targetId").and_then(Value::as_str) else {
+                return tool_error("missing required argument: targetId");
+            };
+            let mut body = args.clone();
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("targetId");
+            }
+            match client
+                .post_json(
+                    &format!("/sessions/{}/observe", encode_target(target)),
+                    &body,
+                )
+                .await
+            {
+                Ok(mut v) => {
+                    let png = v
+                        .as_object_mut()
+                        .and_then(|obj| obj.remove("pngBase64"))
+                        .and_then(|val| val.as_str().map(str::to_owned));
+                    let mut content = vec![json!({
+                        "type": "text",
+                        "text": serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string())
+                    })];
+                    if let Some(data) = png.filter(|s| !s.is_empty()) {
+                        content.push(json!({
+                            "type": "image",
+                            "mimeType": "image/png",
+                            "data": data
+                        }));
+                    }
+                    json!({ "content": content })
+                }
+                Err(e) => tool_error(e),
+            }
+        }
+        "desktop_input" => {
+            let Some(target) = args.get("targetId").and_then(Value::as_str) else {
+                return tool_error("missing required argument: targetId");
+            };
+            let mut body = args.clone();
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("targetId");
+            }
+            match client
+                .post_json(&format!("/sessions/{}/input", encode_target(target)), &body)
+                .await
+            {
+                Ok(v) => tool_text(&v),
+                Err(e) => tool_error(e),
+            }
+        }
+        "trajectory_list" => {
+            let Some(target) = args.get("targetId").and_then(Value::as_str) else {
+                return tool_error("missing required argument: targetId");
+            };
+            match client
+                .get_json(&format!("/sessions/{}/trajectory", encode_target(target)))
+                .await
+            {
+                Ok(v) => tool_text(&v),
+                Err(e) => tool_error(e),
+            }
+        }
+        "auth_status" => match client.get_json("/auth/status").await {
+            Ok(v) => tool_text(&v),
+            Err(e) => tool_error(e),
+        },
+        "guest_info" => {
+            call_dvc(
+                client,
+                &args,
+                rdp_use_protocol::dvc::DVC_CHANNEL_MAINTENANCE,
+                json!({ "type": "guest_info" }),
+            )
+            .await
+        }
+        "companion_bootstrap_stage" => match client.get_json("/companion/bootstrap-stage").await {
+            Ok(v) => tool_text(&v),
+            Err(e) => tool_error(e),
+        },
+        "companion_update_status" => {
+            call_dvc(
+                client,
+                &args,
+                rdp_use_protocol::dvc::DVC_CHANNEL_MAINTENANCE,
+                json!({ "type": "update_status" }),
+            )
+            .await
+        }
+        "companion_update_activate" => {
+            let mut op = args.clone();
+            if let Some(obj) = op.as_object_mut() {
+                obj.remove("targetId");
+                obj.remove("requestId");
+                obj.insert("type".to_owned(), json!("update_activate"));
+            }
+            call_dvc(
+                client,
+                &args,
+                rdp_use_protocol::dvc::DVC_CHANNEL_MAINTENANCE,
+                op,
+            )
+            .await
+        }
+        "window_list" | "window_activate" | "window_state" | "command_run" | "command_read"
+        | "command_stdin" | "command_cancel" | "terminal_create" | "terminal_list"
+        | "terminal_read" | "terminal_control" | "terminal_input" | "terminal_resize"
+        | "terminal_close" | "file_read" | "file_list" | "file_write" => {
+            let mut op = args.clone();
+            if let Some(obj) = op.as_object_mut() {
+                obj.remove("targetId");
+                obj.remove("requestId");
+                obj.insert("type".to_owned(), json!(name));
+            }
+            call_dvc(
+                client,
+                &args,
+                rdp_use_protocol::dvc::DVC_CHANNEL_CONTROL,
+                op,
+            )
+            .await
+        }
+        "clipboard_read" => {
+            let Some(target) = args.get("targetId").and_then(Value::as_str) else {
+                return tool_error("missing required argument: targetId");
+            };
+            match client
+                .get_json(&format!("/sessions/{}/clipboard", encode_target(target)))
+                .await
+            {
+                Ok(v) => tool_text(&v),
+                Err(e) => tool_error(e),
+            }
+        }
+        "clipboard_write" => {
+            let Some(target) = args.get("targetId").and_then(Value::as_str) else {
+                return tool_error("missing required argument: targetId");
+            };
+            let Some(text) = args.get("text").and_then(Value::as_str) else {
+                return tool_error("missing required argument: text");
+            };
+            match client
+                .post_json(
+                    &format!("/sessions/{}/clipboard", encode_target(target)),
+                    &json!({ "text": text }),
+                )
+                .await
+            {
+                Ok(v) => tool_text(&v),
+                Err(e) => tool_error(e),
+            }
+        }
+        "port_forward_open" => {
+            let Some(target) = args.get("targetId").and_then(Value::as_str) else {
+                return tool_error("missing required argument: targetId");
+            };
+            let mut body = args.clone();
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("targetId");
+            }
+            match client
+                .post_json(
+                    &format!("/sessions/{}/tunnels", encode_target(target)),
+                    &body,
+                )
+                .await
+            {
+                Ok(v) => tool_text(&v),
+                Err(e) => tool_error(e),
+            }
+        }
+        "port_forward_list" => {
+            let Some(target) = args.get("targetId").and_then(Value::as_str) else {
+                return tool_error("missing required argument: targetId");
+            };
+            match client
+                .get_json(&format!("/sessions/{}/tunnels", encode_target(target)))
+                .await
+            {
+                Ok(v) => tool_text(&v),
+                Err(e) => tool_error(e),
+            }
+        }
+        "port_forward_close" => {
+            let Some(target) = args.get("targetId").and_then(Value::as_str) else {
+                return tool_error("missing required argument: targetId");
+            };
+            let Some(tunnel_id) = args.get("tunnelId").and_then(Value::as_str) else {
+                return tool_error("missing required argument: tunnelId");
+            };
+            match client
+                .delete_json(&format!(
+                    "/sessions/{}/tunnels/{}",
+                    encode_target(target),
+                    encode_target(tunnel_id)
+                ))
+                .await
+            {
+                Ok(v) => tool_text(&v),
+                Err(e) => tool_error(e),
+            }
+        }
+        "project_list" => match client.get_json("/devbox/projects").await {
+            Ok(v) => tool_text(&v),
+            Err(e) => tool_error(e),
+        },
+        "box_list" => match client.post_json("/devbox/list", &args).await {
+            Ok(v) => tool_text(&v),
+            Err(e) => tool_error(e),
+        },
+        "pool_list" => match client.post_json("/devbox/pools", &args).await {
+            Ok(v) => tool_text(&v),
+            Err(e) => tool_error(e),
+        },
+        "box_create" => match client.post_json("/devbox/create", &args).await {
+            Ok(v) => tool_text(&v),
+            Err(e) => tool_error(e),
+        },
+        "box_power" => match client.post_json("/devbox/power", &args).await {
+            Ok(v) => tool_text(&v),
+            Err(e) => tool_error(e),
+        },
+        other => tool_error(format!("unknown tool: {other}")),
+    }
+}
+
+async fn call_dvc(client: &DaemonClient, args: &Value, channel: &str, op: Value) -> Value {
+    let Some(target) = args.get("targetId").and_then(Value::as_str) else {
+        return tool_error("missing required argument: targetId");
+    };
+    let request_id = args.get("requestId").and_then(Value::as_str);
+    let mut body = json!({ "channel": channel, "op": op });
+    if let Some(id) = request_id {
+        body["requestId"] = json!(id);
+    }
+    match client
+        .post_json(&format!("/sessions/{}/dvc", encode_target(target)), &body)
+        .await
+    {
+        Ok(v) => {
+            if v.get("status").and_then(Value::as_str) == Some("error") {
+                tool_error(serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()))
+            } else {
+                tool_text(&v)
+            }
+        }
+        Err(e) => tool_error(e),
+    }
+}
+fn tool_definitions() -> Value {
+    let mut tools = Vec::new();
+    let groups = [
+        json!([
+            {
+                "name": "session_list",
+                "description": "List all active RDP sessions managed by the local rdp-use daemon.",
+                "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+            },
+            {
+                "name": "session_open",
+            "description": "Open an RDP session to a direct-rdp:// or avd-devbox:// target. Refuses with SESSION_CONFLICT if another user is active unless force: true is passed after owner confirmation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "user": { "type": "string" },
+                    "force": { "type": "boolean" },
+                    "width": { "type": "integer", "minimum": 320, "maximum": 7680 },
+                    "height": { "type": "integer", "minimum": 200, "maximum": 4320 },
+                    "tlsFingerprint": { "type": "string" },
+                    "password": { "type": "string" },
+                    "domain": { "type": "string" },
+                    "clipboard": { "type": "boolean", "description": "Enable RDP text clipboard redirection (default true)." },
+                    "reducedEffects": { "type": "boolean" }
+                },
+                "required": ["targetId", "user"]
+            }
+        },
+        {
+            "name": "session_close",
+            "description": "Close an active RDP session by canonical targetId.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "targetId": { "type": "string" } },
+                "required": ["targetId"]
+            }
+        },
+        {
+            "name": "desktop_observe",
+            "description": "Capture the remote desktop (full frame, cropped region, or dirty-rect delta since a prior observationId). Returns observation metadata and a PNG image block when changed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "since": { "type": "string" },
+                    "settleMs": { "type": "integer", "minimum": 0, "maximum": 10000 },
+                    "region": {
+                        "type": "object",
+                        "properties": {
+                            "x": { "type": "integer", "minimum": 0 },
+                            "y": { "type": "integer", "minimum": 0 },
+                            "width": { "type": "integer", "minimum": 1 },
+                            "height": { "type": "integer", "minimum": 1 }
+                        },
+                        "required": ["x", "y", "width", "height"]
+                    }
+                },
+                "required": ["targetId"]
+            }
+        },
+        {
+            "name": "desktop_input",
+            "description": "Send an ordered batch of desktop input actions (click, double_click, drag, scroll, key, type, wait) bound to the latest observationId and session generation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "observationId": { "type": "string" },
+                    "generation": { "type": "integer", "minimum": 1 },
+                    "actions": { "type": "array", "items": { "type": "object" } }
+                },
+                "required": ["targetId", "observationId", "generation", "actions"]
+            }
+        },
+        {
+            "name": "trajectory_list",
+            "description": "List metadata-only trajectory events recorded for a session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "targetId": { "type": "string" } },
+                "required": ["targetId"]
+            }
+        },
+        {
+            "name": "auth_status",
+            "description": "Check AVD rolling refresh token vault status (hasRefreshToken, tenantId, amr, phishingResistant).",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "guest_info",
+            "description": "Probe connected guest OS, architecture, companion version, and elevation/PRT availability via the maintenance DVC.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "targetId": { "type": "string" } },
+                "required": ["targetId"]
+            }
+        },
+        {
+            "name": "companion_update_status",
+            "description": "Query companion version, busy state, and release-drive readiness via the maintenance DVC.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "targetId": { "type": "string" } },
+                "required": ["targetId"]
+            }
+        },
+        {
+            "name": "companion_bootstrap_stage",
+            "description": "Inspect the bundled read-only RDP release drive (\\\\tsclient\\RdpUseRelease) metadata, SHA-256 digest, and elevated PowerShell install command without modifying the guest.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "companion_update_activate",
+            "description": "Activate a verified companion release from the read-only RDP release drive using exact SHA-256 and byte size (requires an idle companion; rolls back on failed handoff).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "requestId": { "type": "string" },
+                    "expectedSha256": { "type": "string" },
+                    "expectedBytes": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["targetId", "expectedSha256", "expectedBytes"]
+            }
+        },
+        {
+            "name": "window_list",
+            "description": "List visible Windows guest top-level windows with titles, process names, bounds, and foreground state via the control DVC. Supports combined title/process filters and bounded waitMs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "titleContains": { "type": "string" },
+                    "processName": { "type": "string" },
+                    "waitMs": { "type": "integer", "minimum": 0, "maximum": 10000 }
+                },
+                "required": ["targetId"]
+            }
+        },
+        {
+            "name": "window_state",
+            "description": "Read guest desktop state (interactive/secure_desktop/screensaver/unavailable), cursor, keyboard layout, IME conversion mode, foreground window, and a bounded read-only UI Automation snapshot with password values suppressed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "windowRef": { "type": "string" },
+                    "query": { "type": "string" },
+                    "interactiveOnly": { "type": "boolean" },
+                    "compact": { "type": "boolean" }
+                },
+                "required": ["targetId"]
+            }
+        },
+        {
+            "name": "window_activate",
+            "description": "Request foreground focus for a Windows guest window by HWND/windowRef and verify within a bounded wait that the exact target became foreground.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "windowRef": { "type": "string" }
+                },
+                "required": ["targetId", "windowRef"]
+            }
+        },
+        ]),
+        json!([
+        {
+            "name": "command_run",
+            "description": "Run an explicit executable with args on the guest (no implicit shell). Accepts caller-scoped requestId for idempotency, bounded waitMs (reaching waitMs does not cancel the process), and timeoutMs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "requestId": { "type": "string" },
+                    "executable": { "type": "string" },
+                    "args": { "type": "array", "items": { "type": "string" } },
+                    "cwd": { "type": "string" },
+                    "env": { "type": "object", "additionalProperties": { "type": "string" } },
+                    "elevation": { "type": "string", "enum": ["limited", "elevated"] },
+                    "waitMs": { "type": "integer", "minimum": 0, "maximum": 12000 },
+                    "timeoutMs": { "type": "integer", "minimum": 0, "maximum": 600000 }
+                },
+                "required": ["targetId", "executable", "elevation"]
+            }
+        },
+        {
+            "name": "command_read",
+            "description": "Read incremental stdout/stderr from a retained guest command starting at cursor, reporting retention gaps and observed process exit.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "runId": { "type": "string" },
+                    "cursor": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["targetId", "runId", "cursor"]
+            }
+        },
+        {
+            "name": "command_stdin",
+            "description": "Write stdin text and optional EOF to a retained guest command (idempotent by requestId; acceptance does not prove the process read it).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "requestId": { "type": "string" },
+                    "runId": { "type": "string" },
+                    "data": { "type": "string" },
+                    "eof": { "type": "boolean" }
+                },
+                "required": ["targetId", "runId", "data"]
+            }
+        },
+        {
+            "name": "command_cancel",
+            "description": "Request best-effort process-tree cancellation of a retained guest command and report cleanup as observed, pending, or unknown.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "runId": { "type": "string" }
+                },
+                "required": ["targetId", "runId"]
+            }
+        },
+        {
+            "name": "terminal_create",
+            "description": "Create an interactive guest ConPTY terminal (idempotent by requestId).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "requestId": { "type": "string" },
+                    "cols": { "type": "integer", "minimum": 1 },
+                    "rows": { "type": "integer", "minimum": 1 },
+                    "cwd": { "type": "string" }
+                },
+                "required": ["targetId", "cols", "rows"]
+            }
+        },
+        {
+            "name": "terminal_list",
+            "description": "List guest interactive terminals without creating one.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "targetId": { "type": "string" } },
+                "required": ["targetId"]
+            }
+        },
+        {
+            "name": "terminal_control",
+            "description": "Update terminal writer grant (human may take over from agent; agent cannot revoke human).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "terminalId": { "type": "string" },
+                    "holder": { "type": "string", "enum": ["human", "agent"] }
+                },
+                "required": ["targetId", "terminalId", "holder"]
+            }
+        },
+        {
+            "name": "terminal_read",
+            "description": "Read incremental output from an interactive guest ConPTY terminal starting at cursor.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "terminalId": { "type": "string" },
+                    "cursor": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["targetId", "terminalId", "cursor"]
+            }
+        },
+        {
+            "name": "terminal_input",
+            "description": "Write input text to an interactive guest ConPTY terminal under the current writer epoch.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "terminalId": { "type": "string" },
+                    "epoch": { "type": "integer", "minimum": 1 },
+                    "data": { "type": "string" }
+                },
+                "required": ["targetId", "terminalId", "epoch", "data"]
+            }
+        },
+        {
+            "name": "terminal_resize",
+            "description": "Resize an interactive guest ConPTY terminal under the current writer epoch.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "terminalId": { "type": "string" },
+                    "epoch": { "type": "integer", "minimum": 1 },
+                    "cols": { "type": "integer", "minimum": 1 },
+                    "rows": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["targetId", "terminalId", "epoch", "cols", "rows"]
+            }
+        },
+        {
+            "name": "terminal_close",
+            "description": "Terminate an interactive guest ConPTY terminal under the current writer epoch.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "terminalId": { "type": "string" },
+                    "epoch": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["targetId", "terminalId", "epoch"]
+            }
+        },
+        {
+            "name": "file_read",
+            "description": "Read a bounded slice of an absolute guest file path; returns whole-file SHA-256 at EOF.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "path": { "type": "string" },
+                    "offset": { "type": "integer", "minimum": 0 },
+                    "maxBytes": { "type": "integer", "minimum": 1, "maximum": 524288 },
+                    "encoding": { "type": "string", "enum": ["utf8", "base64"] }
+                },
+                "required": ["targetId", "path", "maxBytes", "encoding"]
+            }
+        },
+        {
+            "name": "file_list",
+            "description": "List entries in an absolute guest directory sorted by name with explicit truncation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "path": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["targetId", "path", "limit"]
+            }
+        },
+        {
+            "name": "file_write",
+            "description": "Write or stage resumable chunks to an absolute guest path with whole-file SHA-256 verification before atomic publish.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "path": { "type": "string" },
+                    "offset": { "type": "integer", "minimum": 0 },
+                    "dataBase64": { "type": "string" },
+                    "totalSize": { "type": "integer", "minimum": 0 },
+                    "expectedSha256": { "type": "string" },
+                    "overwrite": { "type": "boolean" }
+                },
+                "required": ["targetId", "path", "offset", "dataBase64", "totalSize", "expectedSha256"]
+            }
+        },
+        {
+            "name": "port_forward_open",
+            "description": "Open a loopback-only port forward to a guest 127.0.0.1 TCP port over RdpUse.Tunnel.v1. Trajectory logs only open/close metadata, never traffic.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "remotePort": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                    "localPort": { "type": "integer", "minimum": 1, "maximum": 65535 }
+                },
+                "required": ["targetId", "remotePort"]
+            }
+        },
+        {
+            "name": "clipboard_read",
+            "description": "Read the guest clipboard text over RDP clipboard redirection. `cached` is true when the text was not freshly fetched from the guest. Fails with CLIPBOARD_DISABLED when the session was opened with clipboard: false.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "targetId": { "type": "string" } },
+                "required": ["targetId"]
+            }
+        },
+        {
+            "name": "clipboard_write",
+            "description": "Place text (at most 512 KiB) on the guest clipboard over RDP clipboard redirection without pasting it. Fails with CLIPBOARD_DISABLED when the session was opened with clipboard: false.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "text": { "type": "string" }
+                },
+                "required": ["targetId", "text"]
+            }
+        },
+        {
+            "name": "port_forward_list",
+            "description": "List active loopback port forwards for a session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "targetId": { "type": "string" } },
+                "required": ["targetId"]
+            }
+        },
+        {
+            "name": "port_forward_close",
+            "description": "Close an active loopback port forward for a session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetId": { "type": "string" },
+                    "tunnelId": { "type": "string" }
+                },
+                "required": ["targetId", "tunnelId"]
+            }
+        },
+        {
+            "name": "project_list",
+            "description": "List accessible Azure Dev Center projects and their devCenterUri endpoints via Azure Resource Graph.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "box_list",
+            "description": "List the operator's Azure Dev Boxes and their live powerState / provisioningState.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "devCenterUri": { "type": "string", "description": "Optional https://*.devcenter.azure.com URI; omit to query all accessible Dev Centers." },
+                    "projectName": { "type": "string", "description": "Optional Dev Center project name filter." }
+                }
+            }
+        },
+        {
+            "name": "pool_list",
+            "description": "List available Dev Box pools in a Dev Center project before provisioning.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "devCenterUri": { "type": "string" },
+                    "projectName": { "type": "string" }
+                },
+                "required": ["devCenterUri", "projectName"]
+            }
+        },
+        {
+            "name": "box_create",
+            "description": "Provision a new Azure Dev Box in the given project and pool (billable operation; requires explicit operator confirmation).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "devCenterUri": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "name": { "type": "string" },
+                    "poolName": { "type": "string" }
+                },
+                "required": ["devCenterUri", "projectName", "name", "poolName"]
+            }
+        },
+        {
+            "name": "box_power",
+            "description": "Start, stop, or hibernate an existing Azure Dev Box (requires explicit operator authority).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "devCenterUri": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "name": { "type": "string" },
+                    "action": { "type": "string", "enum": ["start", "stop", "hibernate"] }
+                },
+                "required": ["devCenterUri", "projectName", "name", "action"]
+            }
+        }
+        ]),
+    ];
+    for group in groups {
+        if let Value::Array(items) = group {
+            tools.extend(items);
+        }
+    }
+    Value::Array(tools)
+}

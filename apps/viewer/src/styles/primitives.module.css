@@ -1,0 +1,181 @@
+/* Shared Fluent 2 Calm Workbench primitives imported via CSS Modules */
+
+.panel {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background-color: var(--surface-panel);
+  color: var(--text-primary);
+}
+
+.commandBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: var(--size-commandbar);
+  padding: 0 var(--space-3);
+  border-bottom: var(--size-border) solid var(--border-subtle);
+  background-color: var(--surface-subtle);
+  flex-shrink: 0;
+}
+
+.commandGroup {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.paneBody {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.sectionLabel {
+  color: var(--text-muted);
+  font-size: var(--font-size-micro);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.muted {
+  color: var(--text-secondary);
+  font-size: var(--font-size-caption);
+  margin: 0;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+  min-height: var(--size-control-sm);
+  border-radius: var(--radius-badge);
+  background-color: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: var(--font-size-micro);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+
+.badge[data-tone="ok"] {
+  background-color: var(--status-ok-surface);
+  color: var(--status-ok);
+}
+
+.badge[data-tone="warn"] {
+  background-color: var(--status-warn-surface);
+  color: var(--status-warn);
+}
+
+.badge[data-tone="error"] {
+  background-color: var(--status-error-surface);
+  color: var(--status-error);
+}
+
+.badge[data-tone="private"] {
+  background-color: var(--status-private-surface);
+  color: var(--status-private);
+}
+
+.badge[data-tone="info"] {
+  background-color: var(--accent-surface);
+  color: var(--accent);
+}
+
+.statusDot {
+  width: var(--size-status-dot);
+  height: var(--size-status-dot);
+  border-radius: var(--radius-badge);
+  background-color: currentcolor;
+  flex-shrink: 0;
+}
+
+.primaryButton {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-on-accent);
+  font-weight: var(--font-weight-semibold);
+}
+
+.primaryButton:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.quietButton {
+  background-color: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+.quietButton:hover:not(:disabled) {
+  background-color: var(--surface-hover);
+  border-color: transparent;
+  color: var(--text-primary);
+}
+
+.quietButton[aria-pressed="true"] {
+  background-color: var(--surface-selected);
+  border-color: var(--border-active);
+  color: var(--text-primary);
+}
+
+.dangerButton {
+  background-color: var(--status-error-surface);
+  border-color: var(--status-error);
+  color: var(--status-error);
+}
+
+.dangerButton:hover:not(:disabled) {
+  background-color: var(--status-error);
+  border-color: var(--status-error);
+  color: var(--text-on-accent);
+}
+
+.notice {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  background-color: var(--status-error-surface);
+  border: var(--size-border) solid var(--status-error);
+  color: var(--status-error);
+  font-size: var(--font-size-caption);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.notice[data-tone="warn"] {
+  background-color: var(--status-warn-surface);
+  border-color: var(--status-warn);
+  color: var(--status-warn);
+}
+
+.emptyState {
+  margin: 0;
+  padding: var(--space-4) var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-relaxed);
+}

@@ -1,0 +1,105 @@
+/* App shell: Fluent 2 Calm 36px Command Bar + Dockview host */
+
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+  background-color: var(--surface-workspace);
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  height: var(--size-topbar);
+  padding: 0 var(--space-3);
+  background-color: var(--surface-subtle);
+  border-bottom: var(--size-border) solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.brandMark {
+  width: var(--space-4);
+  height: var(--space-4);
+  flex-shrink: 0;
+}
+
+.brandTitle {
+  font-size: var(--font-size-body);
+  font-weight: var(--font-weight-semibold);
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.divider {
+  width: var(--size-border);
+  height: var(--space-4);
+  background-color: var(--border-panel);
+  flex-shrink: 0;
+}
+
+.takeoverPill {
+  background-color: var(--status-warn-surface);
+  border-color: var(--status-warn);
+  color: var(--status-warn);
+  font-weight: var(--font-weight-semibold);
+}
+
+.takeoverPill:hover:not(:disabled) {
+  background-color: var(--status-warn-surface);
+  border-color: var(--status-warn);
+}
+
+.targetSelect {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-secondary);
+}
+
+.targetSelect select {
+  max-width: var(--size-target-select);
+  background-color: var(--surface-panel);
+  border-color: var(--border-subtle);
+}
+
+.shortcutHint {
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-xs);
+  background-color: var(--surface-subtle);
+  color: var(--text-on-accent);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-micro);
+  opacity: 0.78;
+}
+
+.workbenchHost {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  position: relative;
+}
+
+.desktopHost {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}

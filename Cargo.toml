@@ -1,0 +1,22 @@
+[workspace]
+members = ["crates/protocol", "crates/daemon", "crates/rdp-worker", "crates/companion", "crates/desktop"]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+thiserror = "2"
+base64 = "0.22"
+png = "0.17"
+uuid = { version = "1", features = ["serde", "v4"] }
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["fs", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+sha2 = "0.10"
+ts-rs = { version = "10", features = ["serde-json-impl", "no-serde-warnings"] }

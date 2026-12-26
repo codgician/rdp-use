@@ -1,0 +1,50 @@
+/* Fluent 2 Dockview Tab */
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 100%;
+  font-size: var(--font-size-control);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+.tab[data-active="true"] {
+  color: var(--text-primary);
+  font-weight: var(--font-weight-semibold);
+}
+
+.icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+}
+
+.tab[data-active="true"] .icon {
+  color: var(--accent);
+}
+
+.takeoverDot {
+  width: var(--size-status-dot);
+  height: var(--size-status-dot);
+  border-radius: var(--radius-badge);
+  background-color: var(--status-warn);
+  flex-shrink: 0;
+}
+
+.closeBtn {
+  min-height: var(--space-5);
+  width: var(--space-5);
+  padding: 0;
+  border-color: transparent;
+  background-color: transparent;
+  color: var(--text-muted);
+}
+
+.closeBtn:hover:not(:disabled) {
+  background-color: var(--surface-hover);
+  border-color: transparent;
+  color: var(--text-primary);
+}

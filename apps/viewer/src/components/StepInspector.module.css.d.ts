@@ -1,0 +1,35 @@
+// Generated from src/components/StepInspector.module.css — DO NOT EDIT DIRECTLY.
+declare const styles: {
+  readonly "contextCard": string;
+  readonly "copyBtn": string;
+  readonly "copyRow": string;
+  readonly "copyText": string;
+  readonly "detailHeader": string;
+  readonly "detailHeaderTop": string;
+  readonly "detailPane": string;
+  readonly "detailStats": string;
+  readonly "detailSummary": string;
+  readonly "detailTitle": string;
+  readonly "disclosure": string;
+  readonly "disclosureBody": string;
+  readonly "disclosureSummary": string;
+  readonly "inspector": string;
+  readonly "kvGrid": string;
+  readonly "kvTerm": string;
+  readonly "kvValue": string;
+  readonly "modeBar": string;
+  readonly "outcomeDot": string;
+  readonly "stepDuration": string;
+  readonly "stepMain": string;
+  readonly "stepOp": string;
+  readonly "stepRow": string;
+  readonly "stepSeq": string;
+  readonly "stepSummary": string;
+  readonly "timeline": string;
+  readonly "timelineSection": string;
+  readonly "uiaName": string;
+  readonly "uiaNodeBtn": string;
+  readonly "uiaRole": string;
+  readonly "uiaTree": string;
+};
+export default styles;

@@ -1,0 +1,29 @@
+[package]
+name = "rdp-use-daemon"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rdp-use-protocol = { path = "../protocol" }
+axum.workspace = true
+base64.workspace = true
+percent-encoding = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
+roxmltree = "0.20"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tower-http = { workspace = true, features = ["fs"] }
+ts-rs.workspace = true
+uuid.workspace = true
+
+[[bin]]
+name = "rdp-use"
+path = "src/main.rs"
+
+[[test]]
+name = "contract_beacons"
+path = "../../tests/beacons/main.rs"

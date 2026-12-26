@@ -1,0 +1,136 @@
+name: Build & Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  viewer:
+    name: Web Viewer SPA typecheck & build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/viewer
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/viewer/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run gen:tokens
+      - run: npm run gen:css-types
+      - run: git diff --exit-code src/generated src
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+
+  rust:
+    name: Rust build, lint, tests & beacons (${{ matrix.label }})
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Official GitHub-hosted runners: Ubuntu 26.04 (x64/arm64), Windows 2025 (x64) + Windows 11 (arm64), macOS 15 (arm64).
+        include:
+          - label: linux-x64
+            runner: ubuntu-26.04
+            check_fmt: true
+          - label: linux-arm64
+            runner: ubuntu-26.04-arm
+            check_fmt: false
+          - label: windows-x64
+            runner: windows-2025
+            check_fmt: false
+          - label: windows-11-arm64
+            runner: windows-11-arm
+            check_fmt: false
+          - label: macos-arm64
+            runner: macos-15
+            check_fmt: false
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: cargo-${{ matrix.label }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ matrix.label }}-
+      - name: Ensure rustfmt and clippy components
+        shell: bash
+        run: rustup component add rustfmt clippy
+      - if: matrix.check_fmt
+        run: cargo fmt --all -- --check
+      - if: matrix.check_fmt
+        run: |
+          cargo test -p rdp-use-daemon export_ts_bindings -- --ignored --nocapture
+          git diff --exit-code apps/viewer/src/generated
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo build -p rdp-worker
+      - run: cargo test --workspace
+
+  viewer-e2e:
+    name: Viewer end-to-end browser & WCAG AA audit
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/viewer/package-lock.json
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: cargo-e2e-${{ hashFiles('Cargo.lock') }}
+          restore-keys:
+            cargo-e2e-
+      - name: Build Viewer SPA
+        working-directory: apps/viewer
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Build rdp-use daemon and rdp-worker
+        run: cargo build --bin rdp-use --bin rdp-worker
+      - name: Run headless browser E2E smoke test (Direct RDP, Takeover input, Trajectory Detail, Dark/Light axe-core WCAG AA)
+        run: node tests/e2e/viewer_smoke.mjs
+
+  nix-build:
+    name: Nix package & FreeRDP 3.34.2 C FFI build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: DeterminateSystems/nix-installer-action@v17
+      - uses: DeterminateSystems/magic-nix-cache-action@v13
+      - name: Build full rdp-use package (Viewer + FreeRDP 3.34.2 worker + desktop shell)
+        run: nix build --no-link --print-out-paths

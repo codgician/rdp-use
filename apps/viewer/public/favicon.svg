@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="62 568 392 392">
+  <title>rdp-use</title>
+  <defs>
+    <path id="card-shape" d="M 150 568 H 366 C 436 568, 454 586, 454 656 V 872 C 454 942, 436 960, 366 960 H 150 C 80 960, 62 942, 62 872 V 656 C 62 586, 80 568, 150 568 Z" />
+    <clipPath id="card-clip"><use href="#card-shape" /></clipPath>
+    <linearGradient id="card-bg" gradientUnits="userSpaceOnUse" x1="62" y1="568" x2="454" y2="960">
+      <stop offset="0%" stop-color="#F26D3D" />
+      <stop offset="42%" stop-color="#D84720" />
+      <stop offset="100%" stop-color="#A92B15" />
+    </linearGradient>
+    <linearGradient id="card-sheen" gradientUnits="userSpaceOnUse" x1="62" y1="568" x2="320" y2="826">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16" />
+      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+    <filter id="mark-shadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="5" stdDeviation="6" flood-color="#8C1D0E" flood-opacity="0.22" />
+    </filter>
+  </defs>
+  <use href="#card-shape" fill="url(#card-bg)" />
+  <rect x="62" y="568" width="392" height="392" fill="url(#card-sheen)" clip-path="url(#card-clip)" />
+  <g fill="none" stroke="#FFFFFF" stroke-width="42" stroke-linecap="round" stroke-linejoin="round" filter="url(#mark-shadow)">
+    <polyline points="330,670 270,730 330,790" />
+    <polyline points="186,738 246,798 186,858" />
+  </g>
+</svg>

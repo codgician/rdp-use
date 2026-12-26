@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>rdp-use</title>
+  <style>#construction-grid:target { display: inline; }</style>
+  <defs>
+    <path id="card-shape" d="M 150 568 H 366 C 436 568, 454 586, 454 656 V 872 C 454 942, 436 960, 366 960 H 150 C 80 960, 62 942, 62 872 V 656 C 62 586, 80 568, 150 568 Z" />
+    <clipPath id="card-clip"><use href="#card-shape" /></clipPath>
+    <!-- Hide the exposed left and bottom edges of the original raster card. -->
+    <clipPath id="base-clip"><path d="M 0 0 H 1024 V 1024 H 431 V 952 H 155 C 85 952, 64 939, 64 870 V 600 H 0 Z" /></clipPath>
+    <linearGradient id="card-bg" gradientUnits="userSpaceOnUse" x1="62" y1="568" x2="454" y2="960">
+      <stop offset="0%" stop-color="#F26D3D" />
+      <stop offset="42%" stop-color="#D84720" />
+      <stop offset="100%" stop-color="#A92B15" />
+    </linearGradient>
+    <linearGradient id="card-sheen" gradientUnits="userSpaceOnUse" x1="62" y1="568" x2="320" y2="826">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16" />
+      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+    <filter id="mark-shadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="5" stdDeviation="6" flood-color="#8C1D0E" flood-opacity="0.22" />
+    </filter>
+    <pattern id="grid-4m" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M 64 0 H 0 V 64" fill="none" stroke="#FF0055" stroke-width="0.75" />
+    </pattern>
+    <pattern id="grid-1m" x="62" y="568" width="16" height="16" patternUnits="userSpaceOnUse">
+      <path d="M 16 0 H 0 V 16" fill="none" stroke="#FF0055" stroke-width="0.5" />
+    </pattern>
+  </defs>
+  <g id="logo-artwork">
+    <use href="#card-shape" fill="url(#card-bg)" />
+    <rect x="62" y="568" width="392" height="392" fill="url(#card-sheen)" clip-path="url(#card-clip)" />
+    <g id="mark" fill="none" stroke="#FFFFFF" stroke-width="42" stroke-linecap="round" stroke-linejoin="round" filter="url(#mark-shadow)">
+      <polyline points="330,670 270,730 330,790" />
+      <polyline points="186,738 246,798 186,858" />
+    </g>
+  </g>
+  <g id="construction-grid" opacity="0.3" stroke="#FF0055" stroke-width="0.75" fill="none" display="none">
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#grid-4m)" stroke="none" />
+    <rect x="62" y="568" width="392" height="392" fill="url(#grid-1m)" stroke="none" />
+    <path d="M 512 0 V 1024 M 0 512 H 1024" stroke-dasharray="8 6" />
+    <rect x="48" y="48" width="928" height="928" stroke-dasharray="10 6" stroke-width="1.25" />
+    <rect x="0" y="0" width="1024" height="1024" rx="224" stroke-dasharray="12 8" />
+    <rect x="48" y="48" width="928" height="928" rx="192" stroke-dasharray="6 6" />
+    <circle cx="512" cy="512" r="464" stroke-dasharray="12 8" />
+    <rect x="62" y="568" width="392" height="392" stroke-width="1.25" />
+    <use href="#card-shape" />
+    <path d="M 62 764 H 454 M 258 568 V 960" stroke-dasharray="6 4" />
+    <circle cx="258" cy="764" r="4" />
+    <path d="M 150 568 V 960 M 366 568 V 960 M 62 656 H 454 M 62 872 H 454" stroke-dasharray="4 4" />
+    <g id="card-handle-guides">
+      <path d="M 150 568 H 80 M 62 656 V 586 M 366 568 H 436 M 454 656 V 586 M 454 872 V 942 M 366 960 H 436 M 150 960 H 80 M 62 872 V 942" />
+      <circle cx="80" cy="586" r="18" />
+      <circle cx="436" cy="586" r="18" />
+      <circle cx="436" cy="942" r="18" />
+      <circle cx="80" cy="942" r="18" />
+    </g>
+    <g id="mark-guides">
+      <rect x="165" y="649" width="186" height="230" stroke-dasharray="6 4" stroke-width="1" />
+      <path d="M 165 730 H 351 M 165 798 H 351 M 246 649 V 879 M 270 649 V 879" stroke-dasharray="4 4" />
+      <polyline points="330,670 270,730 330,790" />
+      <polyline points="186,738 246,798 186,858" />
+      <circle cx="330" cy="670" r="21" />
+      <circle cx="270" cy="730" r="21" />
+      <circle cx="330" cy="790" r="21" />
+      <circle cx="186" cy="738" r="21" />
+      <circle cx="246" cy="798" r="21" />
+      <circle cx="186" cy="858" r="21" />
+    </g>
+  </g>
+</svg>
