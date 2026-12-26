@@ -1,7 +1,7 @@
 ---
 date: 2026-12-11
 principles: [clean-extensible-architecture, explicit-authority]
-facts: [win32-ordinary-input-secure-desktop, freerdp-rdpdr-release-drive-loading, dvc-write-completion-cost]
+facts: [win32-ordinary-input-secure-desktop, windows-dvc-open-without-admin, freerdp-rdpdr-release-drive-loading, dvc-write-completion-cost]
 specs: [session-companion-bootstrap, guest-commands-and-terminals]
 ---
 

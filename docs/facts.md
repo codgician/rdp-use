@@ -170,10 +170,28 @@ reducing graphics work.
 
 ## win32-ordinary-input-secure-desktop
 
-Ordinary guest `SendInput` did not reach secure-desktop UAC.
+Ordinary guest `SendInput` did not reach secure-desktop UAC. Mouse input sent by
+the RDP client did, and approved the prompt.
 
-- Context: 2026-10-25; Windows Win32 desktop input from an ordinary user-session process on the user desktop during secure-desktop consent.
-- Evidence: During an active UAC secure-desktop elevation prompt on a Windows guest, Win32 `SendInput` calls from an ordinary interactive user-session process produced no activation on the consent dialog, consistent with Windows secure-desktop and User Interface Privilege Isolation (UIPI).
+- Context: 2026-12-27; UAC consent on the secure desktop. `SendInput` from an ordinary user-session process on a Windows guest (2026-10-25); RDP client input over `direct-rdp` to Windows 11 Enterprise 26H2 (26300.9457) with the default UAC settings.
+- Evidence: During an active UAC secure-desktop elevation prompt on a Windows guest, Win32 `SendInput` calls from an ordinary interactive user-session process produced no activation on the consent dialog, consistent with Windows secure-desktop and User Interface Privilege Isolation (UIPI). A `desktop_input` click on Yes, sent by the RDP client, started the waiting `cmd.exe` at High integrity (`S-1-16-12288`). While the prompt was up, a companion at Medium integrity still answered and reported `secure_desktop`.
+
+## windows-dvc-open-without-admin
+
+A process without administrator rights can open dynamic virtual channels in its
+own RDP session.
+
+- Context: 2026-12-27; `WTSVirtualChannelOpenEx` with `WTS_CHANNEL_OPTION_DYNAMIC` from a companion at Medium integrity (`S-1-16-8192`), signed in as a member of Administrators with UAC on; Windows 11 Enterprise 26H2 (26300.9457) and a GitHub-hosted Windows Server 2025 runner.
+- Evidence: On both, the companion answered on its control and maintenance channels, and all five evaluation scenarios passed over `direct-rdp`; [run 51993482572](https://github.com/codgician/rdp-use/actions/runs/51993482572) for Windows Server. A standard user account was not tested.
+
+## github-windows-runner-rdp
+
+A GitHub-hosted `windows-2025` runner accepts RDP connections from a Linux client
+in its own WSL 2. Its image elevates administrators without a UAC prompt until
+`ConsentPromptBehaviorAdmin` is set back to 5.
+
+- Context: 2026-12-27; standard runner of a private repository; a new local administrator, Network Level Authentication required, target address taken from the WSL default route.
+- Evidence: The FreeRDP worker signed in, refused a wrong certificate fingerprint, captured the desktop, and saw the UAC prompt in [run 51993482572](https://github.com/codgician/rdp-use/actions/runs/51993482572). The job took 166 s with a package built earlier. The image sets the value to 0 in [Configure-BaseImage.ps1](https://github.com/actions/runner-images/blob/main/images/windows/scripts/build/Configure-BaseImage.ps1).
 
 ## conpty-redirected-parent-stdio
 
