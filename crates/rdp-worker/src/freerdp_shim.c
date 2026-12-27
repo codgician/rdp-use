@@ -8,6 +8,8 @@
 
 #include <freerdp/addin.h>
 #include <freerdp/channels/cliprdr.h>
+#include <freerdp/channels/geometry.h>
+#include <freerdp/channels/video.h>
 #include <freerdp/client/cliprdr.h>
 #include <freerdp/crypto/certificate.h>
 #include <freerdp/dvc.h>
@@ -588,6 +590,15 @@ static UINT clip_on_server_data_response(CliprdrClientContext *clip,
     return CHANNEL_RC_OK;
 }
 
+/* Channels whose FreeRDP handlers draw into the GDI framebuffer.
+ * @compass freerdp-client-context-handlers */
+static BOOL is_video_channel(const char *name)
+{
+    return strcmp(name, GEOMETRY_DVC_CHANNEL_NAME) == 0 ||
+           strcmp(name, VIDEO_CONTROL_DVC_CHANNEL_NAME) == 0 ||
+           strcmp(name, VIDEO_DATA_DVC_CHANNEL_NAME) == 0;
+}
+
 static void on_channel_connected(void *context, const ChannelConnectedEventArgs *e)
 {
     RdpShim *shim = (RdpShim *)context;
@@ -607,7 +618,8 @@ static void on_channel_connected(void *context, const ChannelConnectedEventArgs 
         shim->clip_req_in_flight = FALSE;
         LeaveCriticalSection(&shim->clip_lock);
     }
-    freerdp_client_OnChannelConnectedEventHandler(context, e);
+    if (is_video_channel(e->name))
+        freerdp_client_OnChannelConnectedEventHandler(context, e);
 }
 
 static void on_channel_disconnected(void *context, const ChannelDisconnectedEventArgs *e)
@@ -627,7 +639,8 @@ static void on_channel_disconnected(void *context, const ChannelDisconnectedEven
         clip->custom = NULL;
         LeaveCriticalSection(&shim->clip_lock);
     }
-    freerdp_client_OnChannelDisconnectedEventHandler(context, e);
+    if (is_video_channel(e->name))
+        freerdp_client_OnChannelDisconnectedEventHandler(context, e);
 }
 
 static BOOL fingerprint_matches(const char *pin, const char *observed)

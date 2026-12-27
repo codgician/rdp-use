@@ -326,6 +326,7 @@ async fn mcp_acts_as_the_agent_and_yields_to_a_person() {
         token: None,
         state_dir,
         autostart: false,
+        daemon_bin: None,
     })
     .await
     .unwrap();

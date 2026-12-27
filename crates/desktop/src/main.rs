@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rdp_use_daemon::{
     Caller,
@@ -35,6 +35,13 @@ Usage:
   rdp-use-desktop viewer [--daemon-url URL] [--token TOKEN] [--state-dir PATH] [--no-autostart]
 
 Login defaults to --scope all.";
+
+/// Entra offers security keys only to user agents it knows.
+/// @compass entra-fido-user-agent-gate
+#[cfg(target_os = "macos")]
+const LOGIN_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+#[cfg(not(target_os = "macos"))]
+const LOGIN_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
 
 #[derive(Debug)]
 enum UserEvent {
@@ -139,6 +146,7 @@ fn parse_common_args(
     raw_args: &[std::ffi::OsString],
 ) -> Result<CommonArgs, Box<dyn std::error::Error>> {
     let mut config = ClientConfig::from_env(Caller::LocalOperator);
+    config.daemon_bin = Some(daemon_binary());
     let mut tenant = None;
     let mut login_hint = None;
     let mut scope = LoginScope::default();
@@ -196,6 +204,50 @@ fn parse_common_args(
     })
 }
 
+/// `rdp-use` next to this binary, or else the one on `PATH`.
+fn daemon_binary() -> PathBuf {
+    let name = format!("rdp-use{}", env::consts::EXE_SUFFIX);
+    env::current_exe()
+        .ok()
+        .map(|path| path.with_file_name(&name))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// macOS sends Command shortcuts such as paste through the application menu, so
+/// without one they do nothing in the WebView. The page still sees them first.
+#[cfg(target_os = "macos")]
+fn install_menu() -> muda::Result<muda::Menu> {
+    use muda::{Menu, PredefinedMenuItem as Item, Submenu};
+    let menu = Menu::with_items(&[
+        &Submenu::with_items(
+            "rdp-use",
+            true,
+            &[&Item::hide(None), &Item::separator(), &Item::quit(None)],
+        )?,
+        &Submenu::with_items(
+            "Edit",
+            true,
+            &[
+                &Item::undo(None),
+                &Item::redo(None),
+                &Item::separator(),
+                &Item::cut(None),
+                &Item::copy(None),
+                &Item::paste(None),
+                &Item::select_all(None),
+            ],
+        )?,
+        &Submenu::with_items(
+            "Window",
+            true,
+            &[&Item::minimize(None), &Item::close_window(None)],
+        )?,
+    ])?;
+    menu.init_for_nsapp();
+    Ok(menu)
+}
+
 fn run_viewer(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
     let CommonArgs { config, .. } = parse_common_args(raw_args)?;
     let rt = tokio::runtime::Runtime::new()?;
@@ -210,6 +262,8 @@ fn run_viewer(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error:
 
     // User event: the canvas focus flag changed and the keyboard grab must be re-synced.
     let event_loop = EventLoopBuilder::<()>::with_user_event().build();
+    #[cfg(target_os = "macos")]
+    let _menu = install_menu()?;
     let focus_proxy = event_loop.create_proxy();
     let canvas_interactive_focused = Arc::new(AtomicBool::new(false));
     let ipc_focus = Arc::clone(&canvas_interactive_focused);
@@ -390,6 +444,8 @@ fn run_login(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::
 
     eprintln!("Opening embedded WebView for operator FIDO2 sign-in...");
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    #[cfg(target_os = "macos")]
+    let _menu = install_menu()?;
     let nav_proxy = event_loop.create_proxy();
     let ipc_proxy = event_loop.create_proxy();
 
@@ -406,9 +462,7 @@ fn run_login(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::
     let hint_for_ipc = login_hint.clone();
     let builder = WebViewBuilder::new()
         .with_devtools(debug_auth)
-        .with_user_agent(
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
-        )
+        .with_user_agent(LOGIN_USER_AGENT)
         .with_url(&auth_url)
         .with_navigation_handler(move |url| {
             if debug_auth && let Some(without_query) = url.split('?').next() {
@@ -425,55 +479,54 @@ fn run_login(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::
             let body = req.body().to_owned();
             let proxy = ipc_proxy.clone();
             let hint = hint_for_ipc.clone();
-            std::thread::spawn(move || {
-                match serde_json::from_str::<IpcMessage>(&body) {
-                    Ok(IpcMessage::BridgeReady { host }) => {
-                        if debug_auth {
-                            eprintln!("rdp-use-desktop: WebAuthn CTAP2 bridge active on {host}");
-                        }
+            std::thread::spawn(move || match serde_json::from_str::<IpcMessage>(&body) {
+                Ok(IpcMessage::BridgeReady { host }) => {
+                    if debug_auth {
+                        eprintln!("rdp-use-desktop: WebAuthn CTAP2 bridge active on {host}");
                     }
-                    Ok(IpcMessage::DebugLog { message }) => {
-                        if debug_auth {
-                            eprintln!("rdp-use-desktop: [js] {message}");
-                        }
+                }
+                Ok(IpcMessage::DebugLog { message }) => {
+                    if debug_auth {
+                        eprintln!("rdp-use-desktop: [js] {message}");
                     }
-                    Ok(IpcMessage::WebauthnGet {
-                        id,
-                        rp_id,
-                        client_data_json,
-                        allow_credentials,
-                        pin,
-                    }) => {
-                        let event = match perform_ctap2_assertion(
-                            &rp_id,
-                            &client_data_json,
-                            &allow_credentials,
-                            pin.as_deref(),
-                            hint.as_deref(),
-                        ) {
-                            Ok(success) => UserEvent::WebAuthnResponse {
-                                id,
-                                ok: true,
-                                payload_json: serde_json::to_string(&success)
-                                    .unwrap_or_else(|_| "{}".to_owned()),
-                            },
-                            Err(err) => UserEvent::WebAuthnResponse {
-                                id,
-                                ok: false,
-                                payload_json: serde_json::to_string(&err)
-                                    .unwrap_or_else(|_| "\"CTAP2 error\"".to_owned()),
-                            },
-                        };
-                        let _ = proxy.send_event(event);
-                    }
-                    Err(err) => {
-                        eprintln!("rdp-use-desktop: invalid IPC payload: {err}");
-                    }
+                }
+                Ok(IpcMessage::WebauthnGet {
+                    id,
+                    rp_id,
+                    client_data_json,
+                    allow_credentials,
+                    pin,
+                }) => {
+                    let event = match perform_ctap2_assertion(
+                        &rp_id,
+                        &client_data_json,
+                        &allow_credentials,
+                        pin.as_deref(),
+                        hint.as_deref(),
+                    ) {
+                        Ok(success) => UserEvent::WebAuthnResponse {
+                            id,
+                            ok: true,
+                            payload_json: serde_json::to_string(&success)
+                                .unwrap_or_else(|_| "{}".to_owned()),
+                        },
+                        Err(err) => UserEvent::WebAuthnResponse {
+                            id,
+                            ok: false,
+                            payload_json: serde_json::to_string(&err)
+                                .unwrap_or_else(|_| "\"CTAP2 error\"".to_owned()),
+                        },
+                    };
+                    let _ = proxy.send_event(event);
+                }
+                Err(err) => {
+                    eprintln!("rdp-use-desktop: invalid IPC payload: {err}");
                 }
             });
         });
 
-    #[cfg(target_os = "linux")]
+    // @compass macos-wkwebview-webauthn-entitlement
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let builder = builder.with_initialization_script(include_str!("webauthn_bridge.js"));
 
     let webview = finish_webview(builder, &window)?;
@@ -534,6 +587,11 @@ fn run_login(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::
             } => {
                 captured = Some(Err("sign-in window closed before completion".to_owned()));
                 *control_flow = ControlFlow::Exit;
+            }
+            // Quitting a macOS application ends the process with success before the loop returns.
+            Event::LoopDestroyed if captured.is_none() => {
+                eprintln!("rdp-use-desktop: sign-in window closed before completion");
+                std::process::exit(1);
             }
             _ => {}
         }
@@ -643,7 +701,7 @@ fn finish_webview(
     builder.build(window)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn perform_ctap2_assertion(
     rp_id: &str,
     client_data_json: &str,
@@ -700,7 +758,7 @@ fn perform_ctap2_assertion(
     })
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn perform_ctap2_assertion(
     _rp_id: &str,
     _client_data_json: &str,

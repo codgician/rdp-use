@@ -57,6 +57,8 @@ pub struct ClientConfig {
     pub token: Option<String>,
     pub state_dir: PathBuf,
     pub autostart: bool,
+    /// The `rdp-use` binary to autostart; `None` when this process is `rdp-use` itself.
+    pub daemon_bin: Option<PathBuf>,
 }
 
 impl ClientConfig {
@@ -68,6 +70,7 @@ impl ClientConfig {
             token: variable(token_variable(caller)),
             state_dir: default_state_dir(),
             autostart: true,
+            daemon_bin: None,
         }
     }
 }
@@ -180,7 +183,10 @@ impl DaemonClient {
             );
         }
 
-        let exe = env::current_exe().map_err(|e| format!("cannot locate rdp-use binary: {e}"))?;
+        let exe = match &config.daemon_bin {
+            Some(path) => path.clone(),
+            None => env::current_exe().map_err(|e| format!("cannot locate rdp-use binary: {e}"))?,
+        };
         let mut cmd = Command::new(exe);
         cmd.arg("daemon")
             .arg("--listen")

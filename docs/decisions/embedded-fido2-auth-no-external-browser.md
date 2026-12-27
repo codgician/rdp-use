@@ -1,7 +1,7 @@
 ---
 date: 2026-12-13
 principles: [explicit-authority, clean-extensible-architecture]
-facts: [freerdp-native-aad-connection, freerdp-default-avd-client-id, cloudap-prt-strength-rollover, msrdc-native-client-token-flow, linux-broker-interactive-mfa, linux-webkitgtk-ctap2-fido2-bridge, freerdp-aad-helper-pipe-protocol, entra-msrdc-arm-client-isolation-and-sif]
+facts: [freerdp-native-aad-connection, freerdp-default-avd-client-id, cloudap-prt-strength-rollover, msrdc-native-client-token-flow, linux-broker-interactive-mfa, linux-webkitgtk-ctap2-fido2-bridge, macos-wkwebview-webauthn-entitlement, entra-fido-user-agent-gate, freerdp-aad-helper-pipe-protocol, entra-msrdc-arm-client-isolation-and-sif]
 specs: [session-discovery-and-auth, desktop-shell-ergonomics]
 supersedes: [zero-port-fido2-auth]
 ---
@@ -17,9 +17,9 @@ support. Use its HTTPS
 `nativeclient` redirect with PKCE `S256` and OAuth state validation.
 
 Capture the expected redirect exclusively inside an owned embedded renderer
-(`crates/desktop`, built on Rust `tao` + `wry`: native WebView2 on Windows,
-WKWebView on macOS, and WebKitGTK + a Rust `ctap-hid-fido2` USB HID WebAuthn
-bridge on Linux), with `auth import` as the headless fallback. Never spawn or depend on an
+(`crates/desktop`, built on Rust `tao` + `wry`: native WebView2 on Windows, and
+WKWebView on macOS or WebKitGTK on Linux with a Rust `ctap-hid-fido2` USB HID
+WebAuthn bridge), with `auth import` as the headless fallback. Never spawn or depend on an
 external desktop browser such as Microsoft Edge (`msedge --remote-debugging-pipe`)
 or Chrome for host sign-in. The no-port rule applies to host sign-in, not to
 the session-authorized guest loopback CDP channel.
@@ -43,7 +43,9 @@ requires building or invoking an owned embedded WebAuthn-capable WebView helper
 (heavier than spawning a preinstalled browser) because the tested Linux broker
 (`microsoft-identity-broker` 3.0.x WebKitGTK) does not offer WebAuthn FIDO2,
 and Entra rejects localhost callbacks (`AADSTS50011`) and device-code flow
-(`AADSTS50206`). A present guest PRT alone does not establish that silent guest
+(`AADSTS50206`). On macOS, the bridge is needed because Apple reserves WebAuthn
+in WKWebView for web browsers; it reaches USB security keys but not Touch ID or
+other platform passkeys. A present guest PRT alone does not establish that silent guest
 token requests will succeed.
 
 **Reopen if.** Entra rejects this native FIDO2 flow under required tenant
@@ -56,4 +58,6 @@ AVD discovery, live FreeRDP 3.34.2 `/sec:aad` `session_open` / `desktop_observe`
 / `desktop_input` / `session_close`, and guest PRT rollover (`AzureAdJoined:
 YES`, `AzureAdPrt: YES`, `AzureAdPrtUpdateTime` rolled live at logon with
 `Microsoft-Windows-AAD/Operational` Event 1280 VSM key rollover) are verified
-end-to-end on an Entra-joined Dev Box (2026-12-15).
+end-to-end on an Entra-joined Dev Box (2026-12-15), from a Linux host.
+
+**Unverified.** Sign in with a physical security key on a macOS host.

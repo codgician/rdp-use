@@ -25,6 +25,9 @@ use uuid::Uuid;
 
 use crate::avd::{self, AvdError, RdpTokenVault};
 
+/// Covers launching the worker, before it is asked for anything.
+/// @compass macos-first-launch-assessment
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 const DVC_REPLY_TIMEOUT: Duration = Duration::from_secs(20);
 /// Exceeds the worker's 5 s guest clipboard fetch so its fallback reply arrives.
@@ -330,7 +333,7 @@ impl Worker {
             generation,
             next_request: 1,
         };
-        match worker.receive(REPLY_TIMEOUT)? {
+        match worker.receive(STARTUP_TIMEOUT)? {
             WorkerResponse::Hello { handshake } if handshake.version == IPC_VERSION => Ok(worker),
             WorkerResponse::Hello { handshake } => Err(WorkerError::Version(handshake.version)),
             _ => Err(WorkerError::Protocol),

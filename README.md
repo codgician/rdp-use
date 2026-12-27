@@ -9,7 +9,7 @@
 
 A local-first MCP server, CLI, and live workbench for AI-driven computer use over RDP — supporting both Direct RDP and Azure Virtual Desktop / Microsoft Dev Box.
 
-It runs on Linux hosts today. Windows and macOS builds compile but cannot connect yet.
+It supports Linux and Apple Silicon macOS hosts. On macOS, use the Nix package or dev shell: the downloadable release cannot connect yet, and signing in with a security key has not been tried there. Windows builds compile but cannot connect yet.
 
 Each session runs in an isolated FreeRDP 3 worker process with structured guest companion channels, zero-port FIDO2 authentication, and a local recording that keeps metadata only by default.
 

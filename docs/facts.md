@@ -100,6 +100,50 @@ ships native WebView and Chromium-based Qt `QWebEngineView` helper implementatio
 - Context: 2026-12-11; FreeRDP 3 upstream `master`, documented optional AAD helper path, not a live authentication or SSO test.
 - Evidence: The [upstream AAD helper protocol](https://github.com/FreeRDP/FreeRDP/blob/master/client/common/aad-helper-protocol.md) specifies the two pipes, demonstrates `navigate` with the HTTPS `nativeclient` redirect, and lists both helper implementations and their build options.
 
+## freerdp-client-context-handlers
+
+FreeRDP 3.34 always loads its `ainput` dynamic channel. Its
+`freerdp_client_OnChannelConnectedEventHandler` helper aborts the process for
+`ainput`, touch, `encomsp`, and RemoteApp channels unless the context extends
+`rdpClientContext` and has client entry points. For geometry and video channels
+it needs only a plain `rdpContext`.
+
+- Context: 2026-12-27; FreeRDP 3.34.2 from nixpkgs on macOS 27.4 arm64, connecting with NLA to an IronRDP server that offers `ainput`.
+- Evidence: The worker aborted in `winpr_int_assert` under that helper right after sign-in, on every attempt. [`client/common/client.c`](https://github.com/FreeRDP/FreeRDP/blob/3.34.2/client/common/client.c) checks the context size and entry points. With only geometry and video forwarded, the same server delivered frames and received mouse, Unicode, and key input.
+
+## nixpkgs-freerdp-darwin-shadow-server
+
+The locked nixpkgs cannot build FreeRDP's shadow server on macOS. FreeRDP builds
+there with the package's own `buildServer = false` option.
+
+- Context: 2026-12-27; nixpkgs `cdaea047fcab`, FreeRDP 3.34.2, Apple SDK 14.4, `aarch64-darwin`.
+- Evidence: `server/shadow/Mac/mac_clipboard.m` failed to compile because `NSPasteboard.accessBehavior` is missing from that SDK. The unpatched source built without the servers.
+- Probe: `nix build --inputs-from . nixpkgs#freerdp`
+
+## macos-first-launch-assessment
+
+macOS can take seconds to start a newly built or installed program the first
+time, and longer when the libraries it loads are new too. Later starts are fast.
+
+- Context: 2026-12-27; macOS 27.4 arm64, `rdp-worker` linked to FreeRDP 3.34.2 from the Nix store.
+- Evidence: On first launch after the build, the worker did not say hello within 5 s in any of 11 tests; one of them then passed in 0.17 s unchanged. A freshly signed copy took 0.40 s to start, a copy with freshly signed direct libraries 1.41 s, and each took 0.07 s the second time.
+
+## macos-wkwebview-webauthn-entitlement
+
+A WKWebView rejects WebAuthn for a site the app does not own unless Apple has
+granted the app its web browser entitlement, which only web browsers can get.
+
+- Context: 2026-12-27; macOS 27.4, `wry` 0.51, unentitled binary, a page on `login.microsoft.com` with that host as `rpId`.
+- Evidence: `navigator.credentials.get` was rejected with `NotAllowedError`, and a page script could replace `navigator.credentials`. Apple's [entitlement page](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser.public-key-credential) lists the browser criteria.
+
+## entra-fido-user-agent-gate
+
+Entra's sign-in page offers FIDO2 only to user agents it recognizes. It does not
+recognize the default WKWebView user agent, and does recognize Safari's.
+
+- Context: 2026-12-27; `organizations` authorize page for the MSRDC client, requested without signing in.
+- Evidence: The page configuration contained `"fIsFidoSupported":true` for a macOS Safari user agent and for Chrome on Linux, and lacked it for the default WKWebView user agent.
+
 ## avd-graphics-dirty-regions
 
 Default RDP graphics over `[MS-RDPEGFX]` carried pixel changes without any of the

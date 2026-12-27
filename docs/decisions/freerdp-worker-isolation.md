@@ -1,7 +1,7 @@
 ---
 date: 2026-12-11
 principles: [clean-extensible-architecture, explicit-authority]
-facts: [freerdp-native-aad-connection, freerdp-3-34-aad-jwk-thumbprint-order]
+facts: [freerdp-native-aad-connection, freerdp-3-34-aad-jwk-thumbprint-order, nixpkgs-freerdp-darwin-shadow-server, freerdp-client-context-handlers]
 specs: [session-connection-lifecycle, session-transport-isolation]
 ---
 
@@ -14,8 +14,10 @@ connect; keep the refresh token and private PoP key in the daemon. A worker
 crash ends the affected session, not the daemon or vault. Report the
 interruption without replaying input.
 
-Nix builds take FreeRDP unmodified from the locked nixpkgs. Do not package or
-pin a separate version here; update it with `nix flake update`.
+Nix builds take FreeRDP's source unmodified from the locked nixpkgs. On macOS
+they leave out its servers, which the worker does not use, through the package's
+own option. Do not package or pin a separate version here; update it with
+`nix flake update`.
 
 Separate Target Providers (`direct-rdp` for host:port CredSSP/NLA or `.rdp`
 files, and `avd-devbox` for Dev Center discovery plus AVD ARM `.rdpw` and Entra

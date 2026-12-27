@@ -128,9 +128,13 @@ jobs:
         run: node tests/e2e/viewer_smoke.mjs
 
   nix-build:
-    name: Nix package & FreeRDP C FFI build
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    name: Nix package & FreeRDP C FFI build (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:

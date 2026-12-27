@@ -18,6 +18,8 @@
           let
             pkgs = nixpkgs.legacyPackages.${system};
             isLinux = pkgs.stdenv.hostPlatform.isLinux;
+            # @compass nixpkgs-freerdp-darwin-shadow-server
+            freerdp = if isLinux then pkgs.freerdp else pkgs.freerdp.override { buildServer = false; };
             linuxDesktopLibs = pkgs.lib.optionals isLinux (
               with pkgs;
               [
@@ -37,6 +39,7 @@
               pkgs
               system
               isLinux
+              freerdp
               linuxDesktopLibs
               ;
           }
@@ -47,6 +50,7 @@
         {
           pkgs,
           isLinux,
+          freerdp,
           linuxDesktopLibs,
           ...
         }:
@@ -152,7 +156,7 @@
               clang
               makeWrapper
             ];
-            buildInputs = [ pkgs.freerdp ] ++ linuxDesktopLibs;
+            buildInputs = [ freerdp ] ++ linuxDesktopLibs;
             postInstall = ''
               mkdir -p "$out/share/rdp-use/viewer" "$out/share/rdp-use/companion"
               cp -r "${viewer}/." "$out/share/rdp-use/viewer/"
@@ -205,6 +209,7 @@
         {
           pkgs,
           isLinux,
+          freerdp,
           linuxDesktopLibs,
           ...
         }:
@@ -222,7 +227,7 @@
               biome
               just
             ];
-            buildInputs = [ pkgs.freerdp ] ++ linuxDesktopLibs;
+            buildInputs = [ freerdp ] ++ linuxDesktopLibs;
             shellHook = pkgs.lib.optionalString isLinux ''
               export GIO_EXTRA_MODULES="${pkgs.glib-networking}/lib/gio/modules''${GIO_EXTRA_MODULES:+:$GIO_EXTRA_MODULES}"
               export WEBKIT_DISABLE_DMABUF_RENDERER="''${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
