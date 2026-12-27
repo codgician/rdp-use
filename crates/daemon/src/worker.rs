@@ -107,6 +107,10 @@ pub(crate) enum WorkerError {
     Version(u32),
     #[error("the RDP worker rejected the request ({0:?}: {1})")]
     Rejected(WorkerErrorCode, String),
+    /// Carries the certificate's fingerprint, which the message leaves out because
+    /// agents can read it.
+    #[error("the server's certificate is not one that this host or a person trusts")]
+    UntrustedCertificate(String),
     #[error(transparent)]
     Token(#[from] AvdError),
 }
@@ -623,6 +627,10 @@ impl Worker {
             return Err(WorkerError::Protocol);
         }
         match response {
+            WorkerResponse::Error {
+                certificate_sha256: Some(sha256),
+                ..
+            } => Err(WorkerError::UntrustedCertificate(sha256)),
             WorkerResponse::Error { code, message, .. } => {
                 Err(WorkerError::Rejected(code, message))
             }

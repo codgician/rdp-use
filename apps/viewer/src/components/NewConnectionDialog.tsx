@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { DismissRegular } from "@fluentui/react-icons";
 import { ApiError } from "../api";
 import ui from "../styles/primitives.module.css";
-import type { ConnectProgress, ConnectStage, OpenSessionRequest, SessionConflict } from "../types";
+import type { ConnectProgress, ConnectStage, OpenSessionRequest, PendingCertificate, SessionConflict } from "../types";
 import { useWorkbench } from "../WorkbenchContext";
+import { CertificateConfirmation } from "./CertificateConfirmation";
 import styles from "./ConnectionDialog.module.css";
 import { DevBoxConnection } from "./DevBoxConnection";
 import { DirectRdpConnection } from "./DirectRdpConnection";
@@ -37,6 +38,11 @@ interface PendingConflict {
   conflict: SessionConflict;
 }
 
+interface UnconfirmedOpen {
+  requested: OpenSessionRequest;
+  certificate: PendingCertificate;
+}
+
 interface ActiveConnect {
   targetId: string;
   isAvd: boolean;
@@ -55,6 +61,7 @@ export function NewConnectionDialog({ open, onClose }: NewConnectionDialogProps)
   const [tab, setTab] = useState<ProviderTab>(readInitialTab);
   const [error, setError] = useState("");
   const [pending, setPending] = useState<PendingConflict | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState<UnconfirmedOpen | null>(null);
   const [confirmForce, setConfirmForce] = useState(false);
   const [activeConnect, setActiveConnect] = useState<ActiveConnect | null>(null);
   const [progress, setProgress] = useState<ConnectProgress | null>(null);
@@ -66,6 +73,7 @@ export function NewConnectionDialog({ open, onClose }: NewConnectionDialogProps)
     if (open) {
       setError("");
       setPending(null);
+      setUnconfirmed(null);
       setConfirmForce(false);
       if (!el.open) el.showModal();
     } else if (el.open) {
@@ -148,6 +156,7 @@ export function NewConnectionDialog({ open, onClose }: NewConnectionDialogProps)
     try {
       await openSession(request, controller.signal);
       setPending(null);
+      setUnconfirmed(null);
       setConfirmForce(false);
       onClose();
     } catch (err) {
@@ -155,7 +164,11 @@ export function NewConnectionDialog({ open, onClose }: NewConnectionDialogProps)
       if (err instanceof ApiError && err.conflict) {
         setPending({ requested: request, conflict: err.conflict });
         setConfirmForce(false);
+      } else if (err instanceof ApiError && err.certificate) {
+        setPending(null);
+        setUnconfirmed({ requested: request, certificate: err.certificate });
       } else {
+        setUnconfirmed(null);
         setError(err instanceof Error ? err.message : "Could not open session.");
       }
     } finally {
@@ -206,7 +219,20 @@ export function NewConnectionDialog({ open, onClose }: NewConnectionDialogProps)
         </button>
       </div>
 
-      {!pending ? (
+      {unconfirmed ? (
+        <div className={styles.body}>
+          <CertificateConfirmation
+            key={unconfirmed.certificate.sha256}
+            api={api}
+            certificate={unconfirmed.certificate}
+            busy={busy}
+            dismissLabel="Back"
+            confirmLabel={busy ? "Connecting…" : "Trust and connect"}
+            onDismiss={() => setUnconfirmed(null)}
+            onConfirmed={() => void submitOpen(unconfirmed.requested)}
+          />
+        </div>
+      ) : !pending ? (
         <>
           <div className={styles.tabs} role="tablist" aria-label="Connection type">
             <button

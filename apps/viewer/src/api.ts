@@ -4,6 +4,7 @@ import type {
   AuthStatus,
   ClipboardReadResponse,
   ClipboardWriteResponse,
+  ConfirmCertificateRequest,
   ConnectProgressResponse,
   DevBoxListRequest,
   DevBoxPowerRequest,
@@ -15,6 +16,7 @@ import type {
   Observation,
   ObserveRequest,
   OpenSessionRequest,
+  PendingCertificate,
   SessionConflict,
   SessionSummary,
   TrajectoryEvent,
@@ -35,12 +37,17 @@ interface ErrorBody {
   activeUser?: string;
   activeTargetId?: string;
   generation?: number;
+  certificate?: PendingCertificate;
 }
 
 export class ApiError extends Error {
   constructor(readonly status: number, readonly detail: ErrorBody | null) {
     super(typeof detail?.message === "string" ? detail.message : `Daemon request failed (${status}).`);
     this.name = "ApiError";
+  }
+
+  get certificate(): PendingCertificate | undefined {
+    return this.detail?.code === "CERTIFICATE_UNCONFIRMED" ? this.detail.certificate : undefined;
   }
 
   get conflict(): SessionConflict | undefined {
@@ -101,6 +108,14 @@ export class ViewerApi {
 
   openSession(request: OpenSessionRequest, signal?: AbortSignal) {
     return this.request<SessionSummary>("/sessions/open", request, signal);
+  }
+
+  pendingCertificates(signal?: AbortSignal) {
+    return this.request<{ certificates: PendingCertificate[] }>("/certificates/pending", undefined, signal);
+  }
+
+  confirmCertificate(request: ConfirmCertificateRequest) {
+    return this.request<{ confirmed: true }>("/certificates/confirm", request);
   }
 
   connectProgress(signal?: AbortSignal) {

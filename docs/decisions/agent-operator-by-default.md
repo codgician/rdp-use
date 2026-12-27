@@ -16,6 +16,9 @@ collide with the person's are turned away with that reason: mouse, keyboard,
 clipboard, and window focus. Commands, files, and the agent's own terminals keep
 working.
 
+Confirming a server's certificate stays with a person; see
+`person-confirms-server-certificate`.
+
 **Cost & rejected.** Takeover does not protect against a hostile agent, and an
 agent can use everything the operator can, including creating a Dev Box that
 costs money. A restricted agent identity that is refused every change during a

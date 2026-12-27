@@ -42,7 +42,7 @@ static const char *const DVC_CHANNEL_NAMES[DVC_CHANNEL_COUNT] = {
     "RdpUse.Maintenance.v1",
     "RdpUse.Tunnel.v1",
 };
-enum { SHIM_OK, SHIM_CONNECTION_FAILED, SHIM_TLS_REQUIRED, SHIM_TLS_MISMATCH,
+enum { SHIM_OK, SHIM_CONNECTION_FAILED, SHIM_CERTIFICATE_UNTRUSTED,
        SHIM_INVALID_FRAME, SHIM_DISCONNECTED, SHIM_DVC_NOT_CONNECTED,
        SHIM_DVC_TIMEOUT, SHIM_DVC_ERROR, SHIM_CLIPBOARD_DISABLED, SHIM_CLIPBOARD_ERROR };
 enum { RDP_NEG_HYBRID = 2, RDP_NEG_HYBRID_EX = 8, RDP_NEG_RDSAAD = 16 };
@@ -661,6 +661,13 @@ static BOOL fingerprint_matches(const char *pin, const char *observed)
     }
 }
 
+/* System CA chain and hostname only: never fall back to FreeRDP's TOFU store. */
+static BOOL system_trusts(const rdpCertificate *cert, const char *host)
+{
+    return freerdp_certificate_verify(cert, NULL) &&
+           freerdp_certificate_matches_hostname(cert, host, strlen(host));
+}
+
 static DWORD verify_certificate_ex(freerdp *instance, const char *host, UINT16 port,
                                    const char *name, const char *subject, const char *issuer,
                                    const char *pem, DWORD flags)
@@ -684,20 +691,18 @@ static DWORD verify_certificate_ex(freerdp *instance, const char *host, UINT16 p
     rdpCertificate *cert = freerdp_certificate_new_from_pem(pem);
     DWORD accepted = 0;
     if (shim->avd) {
-        /* System CA chain and hostname only: never fall back to FreeRDP's TOFU store. */
-        accepted = outer && cert && freerdp_certificate_verify(cert, NULL) &&
-                   freerdp_certificate_matches_hostname(cert, host, strlen(host));
-    } else if (!outer && !(flags & VERIFY_CERT_FLAG_REDIRECT)) {
+        accepted = outer && cert && system_trusts(cert, host);
+    } else if (cert && !outer && !(flags & VERIFY_CERT_FLAG_REDIRECT) &&
+               /* No certificate permits a downgrade from NLA. */
+               (protocol == RDP_NEG_HYBRID || protocol == RDP_NEG_HYBRID_EX)) {
+        /* @compass person-confirms-server-certificate */
         const char *pin = shim->handshake->pin;
-        char *observed = cert ? freerdp_certificate_get_fingerprint_by_hash(cert, "sha256") : NULL;
-        if (observed)
+        char *observed = freerdp_certificate_get_fingerprint_by_hash(cert, "sha256");
+        accepted = pin ? fingerprint_matches(pin, observed) : system_trusts(cert, host);
+        if (!accepted && observed) {
             snprintf(shim->result->observed_sha256, sizeof(shim->result->observed_sha256), "%s", observed);
-        if (!pin)
-            shim->result->status = SHIM_TLS_REQUIRED;
-        else if (!fingerprint_matches(pin, observed))
-            shim->result->status = SHIM_TLS_MISMATCH;
-        else if (protocol == RDP_NEG_HYBRID || protocol == RDP_NEG_HYBRID_EX)
-            accepted = 1; /* A pin match must not permit a downgrade from NLA. */
+            shim->result->status = SHIM_CERTIFICATE_UNTRUSTED;
+        }
         free(observed);
     }
     freerdp_certificate_free(cert);

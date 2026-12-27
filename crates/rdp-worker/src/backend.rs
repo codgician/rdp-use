@@ -27,6 +27,8 @@ pub(crate) struct BackendError {
     pub code: WorkerErrorCode,
     pub message: Cow<'static, str>,
     pub disconnect: Option<DisconnectInfo>,
+    /// The fingerprint of the certificate that was not trusted.
+    pub certificate_sha256: Option<String>,
 }
 
 impl BackendError {
@@ -48,6 +50,17 @@ impl BackendError {
             code,
             message: Cow::Borrowed(message),
             disconnect: None,
+            certificate_sha256: None,
+        }
+    }
+
+    pub fn untrusted_certificate(sha256: String) -> Self {
+        Self {
+            certificate_sha256: Some(sha256),
+            ..Self::new(
+                WorkerErrorCode::CertificateUntrusted,
+                "the server's certificate is not trusted",
+            )
         }
     }
 
@@ -56,6 +69,7 @@ impl BackendError {
             code: WorkerErrorCode::StaleSession,
             message: Cow::Owned(info.detail.clone()),
             disconnect: Some(info),
+            certificate_sha256: None,
         }
     }
 }
@@ -114,6 +128,9 @@ pub(crate) struct MockBackend {
     companion: CompanionCore,
     /// The companion runs only while this file exists; without a path it always runs.
     companion_file: Option<PathBuf>,
+    /// Holds the fingerprint of the self-signed certificate to present. Without a
+    /// path the mock server is always trusted.
+    certificate_file: Option<PathBuf>,
     clipboard_enabled: bool,
     clipboard_text: String,
 }
@@ -122,6 +139,7 @@ impl MockBackend {
         input_log: Option<&Path>,
         drop_mode: MockDropMode,
         companion_file: Option<PathBuf>,
+        certificate_file: Option<PathBuf>,
     ) -> io::Result<Self> {
         let input_log = input_log
             .map(|path| {
@@ -140,6 +158,7 @@ impl MockBackend {
             drop_mode,
             companion: CompanionCore::new(1, None),
             companion_file,
+            certificate_file,
             clipboard_enabled: false,
             clipboard_text: String::new(),
         })
@@ -152,6 +171,18 @@ impl TransportBackend for MockBackend {
         params: ConnectParams<'_>,
         _request_token: &mut TokenRequester<'_>,
     ) -> Result<(u32, u32), BackendError> {
+        if let Some(path) = &self.certificate_file {
+            let certificate = std::fs::read_to_string(path).map_err(|_| {
+                BackendError::new(
+                    WorkerErrorCode::ConnectionFailed,
+                    "mock server could not read its certificate file",
+                )
+            })?;
+            let certificate = certificate.trim();
+            if params.tls_fingerprint != Some(certificate) {
+                return Err(BackendError::untrusted_certificate(certificate.to_owned()));
+            }
+        }
         let ConnectionPrefs {
             width,
             height,

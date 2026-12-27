@@ -1,5 +1,6 @@
 use std::{
-    env, io,
+    env,
+    io::{self, IsTerminal},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::PathBuf,
     process::ExitCode,
@@ -17,7 +18,7 @@ use rdp_use_daemon::{
     },
     server::{AgentAccess, AuthLoginScope, ServerConfig, serve},
 };
-use rdp_use_protocol::RecordingDetail;
+use rdp_use_protocol::{CanonicalTarget, RecordingDetail};
 use serde_json::json;
 use tokio::net::TcpListener;
 use uuid::Uuid;
@@ -26,6 +27,7 @@ const USAGE: &str = "\
 Usage:
   rdp-use daemon [--listen LOOPBACK:PORT] [--worker-bin PATH] [--worker-backend mock|freerdp] [--worker-arg ARG]... [--recording metadata|full] [--recording-dir PATH] [--vault-path PATH] [--viewer-dir PATH] [--state-dir PATH]
   rdp-use mcp [--daemon-url URL] [--token AGENT_TOKEN] [--state-dir PATH] [--no-autostart]
+  rdp-use trust [CANONICAL_TARGET] [--daemon-url URL] [--token TOKEN] [--state-dir PATH]
   rdp-use auth status [--scope all|rdp|devcenter] [--daemon-url URL] [--token TOKEN] [--state-dir PATH]
   rdp-use auth login --tenant TENANT_ID [--login-hint EMAIL] [--scope all|rdp|devcenter] [--daemon-url URL] [--token TOKEN] [--state-dir PATH]
   rdp-use auth import --tenant TENANT_ID [--scope rdp|devcenter] [--daemon-url URL] [--token TOKEN] [--state-dir PATH]
@@ -33,6 +35,7 @@ Usage:
   rdp-use eval run --scenario NAME --target CANONICAL_TARGET [--guest-scratch-dir DIR] [--open --user USER] [--out PATH] [--baseline PATH] [--daemon-url URL] [--token AGENT_TOKEN] [--state-dir PATH] [--no-autostart]
   rdp-use eval diff BASELINE_JSON CANDIDATE_JSON
 
+Trust lists the server certificates waiting for a person, or asks you to confirm the one from CANONICAL_TARGET.
 A full recording keeps screenshots, typed text, clipboard, commands, and their output on this machine; the default keeps metadata only.
 Auth login and status default to --scope all; auth import defaults to --scope rdp.
 Eval run exits non-zero when the scenario fails or, with --baseline, regresses; eval diff exits non-zero on regressions.";
@@ -52,6 +55,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     match args.first().and_then(|s| s.to_str()) {
         Some("daemon") => run_daemon(&args[1..]).await,
         Some("mcp") => run_mcp(&args[1..]).await,
+        Some("trust") => run_trust(&args[1..]).await,
         Some("auth") => run_auth(&args[1..]).await,
         Some("eval") => run_eval(&args[1..]).await,
         Some("--help" | "-h" | "help") | None => {
@@ -148,6 +152,7 @@ async fn run_daemon(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::
     }
 
     daemon.recording_dir = recording_dir.unwrap_or_else(|| state_dir.join("recordings"));
+    daemon.certificates_path = Some(state_dir.join("confirmed-certificates.json"));
     if let Some(backend) = worker_backend.or_else(|| env::var_os("RDP_USE_WORKER_BACKEND")) {
         if !matches!(backend.to_str(), Some("mock" | "freerdp")) {
             return Err("worker backend must be mock or freerdp".into());
@@ -248,6 +253,91 @@ async fn run_mcp(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::err
     let client = DaemonClient::connect_or_start(&config).await?;
     run_stdio_server(client).await?;
     Ok(())
+}
+
+async fn run_trust(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut config = ClientConfig::from_env(Caller::LocalOperator);
+    // A daemon that is not running has no certificate waiting.
+    config.autostart = false;
+    let mut target: Option<CanonicalTarget> = None;
+    let mut iter = raw_args.iter().cloned();
+    while let Some(arg) = iter.next() {
+        let mut value = |message: &'static str| {
+            iter.next()
+                .and_then(|value| value.into_string().ok())
+                .ok_or(message)
+        };
+        match arg.to_str() {
+            Some("--daemon-url") => {
+                config.daemon_url = Some(value("--daemon-url needs a URL")?);
+            }
+            Some("--token") => config.token = Some(value("--token needs a value")?),
+            Some("--state-dir") => {
+                config.state_dir = PathBuf::from(value("--state-dir needs a path")?);
+            }
+            Some("--help" | "-h") => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            Some(value) if !value.starts_with('-') && target.is_none() => {
+                target = Some(value.parse()?);
+            }
+            _ => return Err(format!("unknown trust option\n{USAGE}").into()),
+        }
+    }
+
+    let client = DaemonClient::connect_or_start(&config).await?;
+    let pending = client.get_json("/certificates/pending").await?;
+    let pending = pending["certificates"]
+        .as_array()
+        .ok_or("the daemon sent an unexpected reply")?;
+    let Some(target) = target else {
+        if pending.is_empty() {
+            println!("No server certificate is waiting for confirmation.");
+        }
+        for certificate in pending {
+            print_certificate(certificate);
+        }
+        return Ok(());
+    };
+    let certificate = pending
+        .iter()
+        .find(|certificate| certificate["targetId"] == target.as_str())
+        .ok_or_else(|| {
+            format!("no certificate from {target} is waiting for confirmation; try to connect to it first")
+        })?;
+    print_certificate(certificate);
+    if !io::stdin().is_terminal() {
+        return Err("a person has to confirm this certificate at a terminal".into());
+    }
+    println!(
+        "Compare it with the certificate on the server, or make sure that you reach the server over a network you trust."
+    );
+    eprint!("Type yes to trust it from now on: ");
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    if !answer.trim().eq_ignore_ascii_case("yes") {
+        return Err("the certificate was not confirmed".into());
+    }
+    client
+        .post_json(
+            "/certificates/confirm",
+            &json!({ "targetId": target, "sha256": certificate["sha256"] }),
+        )
+        .await?;
+    println!("Confirmed. Open the session again.");
+    Ok(())
+}
+
+fn print_certificate(certificate: &serde_json::Value) {
+    let text = |key: &str| certificate[key].as_str().unwrap_or_default();
+    println!("{}\n  SHA-256 {}", text("targetId"), text("sha256"));
+    if certificate["confirmedSha256"].is_string() {
+        println!(
+            "  WARNING: this differs from the certificate you confirmed before. Another machine may be posing as this one.\n  Before  {}",
+            text("confirmedSha256")
+        );
+    }
 }
 
 async fn run_auth(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {

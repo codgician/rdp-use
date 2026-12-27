@@ -27,6 +27,7 @@ struct Options {
     input_log: Option<PathBuf>,
     drop_mode: MockDropMode,
     companion_file: Option<PathBuf>,
+    certificate_file: Option<PathBuf>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -42,6 +43,7 @@ impl Options {
         let mut input_log = None;
         let mut drop_mode = MockDropMode::None;
         let mut companion_file = None;
+        let mut certificate_file = None;
         while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some("--backend") => backend = Some(args.next().ok_or("--backend needs a value")?),
@@ -53,6 +55,11 @@ impl Options {
                 Some("--companion-while-exists") => {
                     companion_file = Some(PathBuf::from(
                         args.next().ok_or("--companion-while-exists needs a path")?,
+                    ));
+                }
+                Some("--certificate-file") => {
+                    certificate_file = Some(PathBuf::from(
+                        args.next().ok_or("--certificate-file needs a path")?,
                     ));
                 }
                 Some("--crash-on-input") => drop_mode = MockDropMode::CrashOnInput,
@@ -76,7 +83,7 @@ impl Options {
                 }
                 _ => {
                     return Err(
-                        "expected --backend <mock|freerdp>, --input-log <path>, --companion-while-exists <path>, --crash-on-input, or --disconnect-on-observe <reason>",
+                        "expected --backend <mock|freerdp>, --input-log <path>, --companion-while-exists <path>, --certificate-file <path>, --crash-on-input, or --disconnect-on-observe <reason>",
                     );
                 }
             }
@@ -90,10 +97,13 @@ impl Options {
             _ => return Err("backend must be mock or freerdp"),
         };
         if backend != BackendKind::Mock
-            && (drop_mode != MockDropMode::None || input_log.is_some() || companion_file.is_some())
+            && (drop_mode != MockDropMode::None
+                || input_log.is_some()
+                || companion_file.is_some()
+                || certificate_file.is_some())
         {
             return Err(
-                "--crash-on-input, --disconnect-on-observe, --input-log, and --companion-while-exists are only available with the mock backend",
+                "--crash-on-input, --disconnect-on-observe, --input-log, --companion-while-exists, and --certificate-file are only available with the mock backend",
             );
         }
         Ok(Self {
@@ -101,6 +111,7 @@ impl Options {
             input_log,
             drop_mode,
             companion_file,
+            certificate_file,
         })
     }
 }
@@ -118,6 +129,7 @@ fn main() -> ExitCode {
             options.input_log.as_deref(),
             options.drop_mode,
             options.companion_file,
+            options.certificate_file,
         )
         .and_then(|mut backend| serve(&mut backend)),
         BackendKind::FreeRdp => serve(&mut FreeRdpBackend::default()),
@@ -186,6 +198,7 @@ impl Worker<'_> {
                             code: WorkerErrorCode::InvalidMessage,
                             message: "expected a bounded, newline-terminated worker request"
                                 .to_owned(),
+                            certificate_sha256: None,
                         },
                     )?;
                     return Err(io::Error::new(error.kind(), "invalid worker request"));
@@ -446,6 +459,7 @@ impl Worker<'_> {
                     generation: None,
                     code: WorkerErrorCode::InvalidMessage,
                     message: "unexpected worker token response".to_owned(),
+                    certificate_sha256: None,
                 },
                 WorkerRequest::Shutdown { .. } => return Ok(()),
             };
@@ -517,6 +531,7 @@ fn session_error(
         generation: Some(generation),
         code: error.code,
         message: error.message.into_owned(),
+        certificate_sha256: error.certificate_sha256,
     }
 }
 

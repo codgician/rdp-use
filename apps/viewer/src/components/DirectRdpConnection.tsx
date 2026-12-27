@@ -22,7 +22,6 @@ const RESOLUTIONS = [
 
 function normalizeSha256Pin(raw: string): string | null {
   const trimmed = raw.trim();
-  if (!trimmed) return null;
   const withoutPrefix = trimmed.replace(/^sha256:/i, "");
   const hex = withoutPrefix.replace(/:/g, "");
   if (!/^[0-9a-fA-F]{64}$/.test(hex)) return null;
@@ -49,7 +48,7 @@ export function DirectRdpConnection({
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
-  const [advancedOpen, setAdvancedOpen] = useState(true);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [domain, setDomain] = useState("");
   const [tlsPin, setTlsPin] = useState("");
   const [resolution, setResolution] = useState("");
@@ -75,10 +74,10 @@ export function DirectRdpConnection({
       onError("Password is required for Direct RDP.");
       return;
     }
-    const normalizedPin = normalizeSha256Pin(tlsPin);
-    if (!normalizedPin) {
+    const normalizedPin = tlsPin.trim() ? normalizeSha256Pin(tlsPin) : undefined;
+    if (normalizedPin === null) {
       setAdvancedOpen(true);
-      onError("A valid TLS SHA-256 certificate pin (64 hex characters) is required for Direct RDP.");
+      onError("The certificate fingerprint must be 64 hex characters, or left empty.");
       return;
     }
 
@@ -98,7 +97,7 @@ export function DirectRdpConnection({
     await onConnect({
       targetId,
       user: cleanUser,
-      tlsFingerprint: normalizedPin,
+      ...(normalizedPin ? { tlsFingerprint: normalizedPin } : {}),
       directAuth: {
         username: cleanUser,
         password,
@@ -180,21 +179,20 @@ export function DirectRdpConnection({
         onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
       >
         <summary className={styles.detailsSummary}>
-          Advanced · {tlsPin.trim() ? "TLS pin provided" : "TLS pin required"}
+          Advanced{tlsPin.trim() ? " · certificate fingerprint given" : ""}
         </summary>
         <div className={styles.detailsBody}>
           <div className={styles.field}>
-            <label className={styles.fieldLabel} htmlFor="rdp-tls-pin">TLS SHA-256 pin</label>
+            <label className={styles.fieldLabel} htmlFor="rdp-tls-pin">Certificate SHA-256 fingerprint (optional)</label>
             <input
               id="rdp-tls-pin"
               className={ui.mono}
               placeholder="sha256:0123abcd..."
               value={tlsPin}
               onChange={(e) => setTlsPin(e.target.value)}
-              required
             />
             <p className={styles.hint}>
-              Verify this server’s certificate fingerprint with your administrator before connecting. Fingerprints are never auto-trusted.
+              Accepts only this certificate. Without it, you are asked to confirm the server the first time.
             </p>
           </div>
 

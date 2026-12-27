@@ -567,6 +567,159 @@ fn state_note(result: &Value) -> Option<&str> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_person_can_confirm_a_server_certificate() {
+    const TARGET: &str = "direct-rdp://127.0.0.1:3389";
+    let (first, second) = ("a1".repeat(32), "b2".repeat(32));
+    let scratch = std::env::temp_dir().join(format!("rdp-use-cert-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&scratch).unwrap();
+    let presented = scratch.join("presented-certificate");
+    fs::write(&presented, &first).unwrap();
+
+    let start = async || {
+        let mut config = DaemonConfig {
+            recording_dir: scratch.join("recordings"),
+            certificates_path: Some(scratch.join("confirmed-certificates.json")),
+            recovery_backoffs: vec![std::time::Duration::from_millis(20); 3],
+            ..DaemonConfig::default()
+        };
+        config.worker.binary = mock_worker_bin();
+        config.worker.args = vec![
+            "--backend".into(),
+            "mock".into(),
+            "--crash-on-input".into(),
+            "--certificate-file".into(),
+            presented.clone().into(),
+        ];
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(serve(
+            listener,
+            Arc::new(DaemonCore::new(config)),
+            ServerConfig {
+                token: Some("operator-token".to_owned()),
+                agent: Some(AgentAccess {
+                    token: "agent-token".to_owned(),
+                    targets: None,
+                }),
+                viewer_dir: None,
+            },
+        ));
+        let client = |token: &str| DaemonClient::new(url.clone(), token.to_owned()).unwrap();
+        (server, client("operator-token"), client("agent-token"))
+    };
+    let open = json!({ "targetId": TARGET, "user": "alice" });
+    let given =
+        |sha256: &str| json!({ "targetId": TARGET, "user": "alice", "tlsFingerprint": sha256 });
+    let confirm = |sha256: &str| json!({ "targetId": TARGET, "sha256": sha256 });
+    const CONFIRM: &str = "/certificates/confirm";
+    const PENDING: &str = "/certificates/pending";
+
+    // The agent is stopped, does not see the fingerprint, and cannot ask for or confirm it.
+    let (server, person, agent) = start().await;
+    let refused = agent.post_json("/sessions/open", &open).await.unwrap_err();
+    assert!(refused.contains("CERTIFICATE_UNCONFIRMED"), "{refused}");
+    assert!(!refused.contains(&first), "{refused}");
+    for refused in [
+        agent.get_json(PENDING).await.unwrap_err(),
+        agent
+            .post_json(CONFIRM, &confirm(&first))
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(refused.contains("FORBIDDEN"), "{refused}");
+    }
+    let refused = agent
+        .post_json("/sessions/open", &given(&second))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("CERTIFICATE_MISMATCH"), "{refused}");
+    assert!(!refused.contains(&first), "{refused}");
+
+    // The person sees it, and can confirm only what the server presented.
+    let waiting = person.get_json(PENDING).await.unwrap();
+    assert_eq!(
+        waiting["certificates"],
+        json!([{ "targetId": TARGET, "sha256": first }])
+    );
+    person
+        .post_json(CONFIRM, &confirm(&second))
+        .await
+        .unwrap_err();
+    person.post_json(CONFIRM, &confirm(&first)).await.unwrap();
+    assert_eq!(
+        person.get_json(PENDING).await.unwrap()["certificates"],
+        json!([])
+    );
+    agent.post_json("/sessions/open", &open).await.unwrap();
+    server.abort();
+
+    // The confirmation outlives the daemon.
+    let (server, person, agent) = start().await;
+    let session = agent.post_json("/sessions/open", &open).await.unwrap();
+
+    // A connection that comes back with another certificate is not resumed.
+    fs::write(&presented, &second).unwrap();
+    let path = format!(
+        "/sessions/{}",
+        percent_encoding::utf8_percent_encode(TARGET, percent_encoding::NON_ALPHANUMERIC)
+    );
+    let observed = agent
+        .post_json(&format!("{path}/observe"), &json!({}))
+        .await
+        .unwrap();
+    let _ = agent
+        .post_json(
+            &format!("{path}/input"),
+            &json!({
+                "observationId": observed["observationId"], "generation": session["generation"],
+                "actions": [{"type": "type", "text": "x"}]
+            }),
+        )
+        .await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let state = agent.get_json(&path).await.unwrap();
+        if state["state"] == "interrupted" {
+            assert!(!state.to_string().contains(&second), "{state}");
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{state}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let changed = json!([{ "targetId": TARGET, "sha256": second, "confirmedSha256": first }]);
+    assert_eq!(
+        person.get_json(PENDING).await.unwrap()["certificates"],
+        changed
+    );
+
+    // Neither trying again nor naming the new certificate gets the agent past it.
+    person
+        .post_json(&format!("{path}/close"), &json!({}))
+        .await
+        .unwrap();
+    let refused = agent.post_json("/sessions/open", &open).await.unwrap_err();
+    assert!(refused.contains("a different certificate"), "{refused}");
+    let refused = agent
+        .post_json("/sessions/open", &given(&second))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("INVALID_REQUEST"), "{refused}");
+    let refused = person.post_json("/sessions/open", &open).await.unwrap_err();
+    assert!(refused.contains(&second), "{refused}");
+    person.post_json(CONFIRM, &confirm(&second)).await.unwrap();
+    agent.post_json("/sessions/open", &open).await.unwrap();
+    server.abort();
+
+    // A store that cannot be read refuses the connection instead of trusting the server.
+    fs::write(scratch.join("confirmed-certificates.json"), "{").unwrap();
+    let (server, _, agent) = start().await;
+    let refused = agent.post_json("/sessions/open", &open).await.unwrap_err();
+    assert!(refused.contains("CERTIFICATE_STORE_ERROR"), "{refused}");
+    server.abort();
+    fs::remove_dir_all(scratch).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_agent_is_told_once_whenever_what_it_can_do_changes() {
     const TARGET: &str = "direct-rdp://127.0.0.1:3389";
     let scratch = std::env::temp_dir().join(format!("rdp-use-mcp-{}", uuid::Uuid::new_v4()));

@@ -787,7 +787,7 @@ fn tool_definitions() -> Value {
             },
             {
                 "name": "session_open",
-            "description": "Open an RDP session to a direct-rdp:// or avd-devbox:// target. A direct-rdp:// target needs password and tlsFingerprint. Refuses with SESSION_CONFLICT if another user is active unless force: true is passed after owner confirmation.",
+            "description": "Open an RDP session to a direct-rdp:// or avd-devbox:// target. A direct-rdp:// target needs password. The first time a server presents a self-signed certificate, this fails with CERTIFICATE_UNCONFIRMED until a person confirms it; ask them to, then try again. Refuses with SESSION_CONFLICT if another user is active unless force: true is passed after owner confirmation.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -796,7 +796,7 @@ fn tool_definitions() -> Value {
                     "force": { "type": "boolean" },
                     "width": { "type": "integer", "minimum": 320, "maximum": 7680 },
                     "height": { "type": "integer", "minimum": 200, "maximum": 4320 },
-                    "tlsFingerprint": { "type": "string", "description": "SHA-256 fingerprint of the server certificate, as 64 hex digits, optionally with colons or a sha256: prefix. Ask the operator for it; never accept one from the server itself." },
+                    "tlsFingerprint": { "type": "string", "description": "SHA-256 fingerprint of the only server certificate to accept, as 64 hex digits, optionally with colons or a sha256: prefix. Usually left out. Use only one the operator gave you, never one read from the server." },
                     "password": { "type": "string", "description": "Password for direct-rdp:// targets. Kept in memory only and never recorded." },
                     "domain": { "type": "string", "description": "Windows domain for direct-rdp:// targets, given together with password." },
                     "clipboard": { "type": "boolean", "description": "Enable RDP text clipboard redirection (default true)." },

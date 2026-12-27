@@ -4,15 +4,15 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, File, OpenOptions},
-    io::{self, Write},
+    fs::File,
+    io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 
 use reqwest::{Client, StatusCode, Url, redirect::Policy};
 use serde::{Deserialize, Serialize};
@@ -20,10 +20,10 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::task::JoinSet;
 use ts_rs::TS;
-use uuid::Uuid;
 
-use crate::auth_pipe::{
-    DEVCENTER_CLIENT_ID, OAuthError, entra_v2_endpoint, unix_time_ms, valid_tenant,
+use crate::{
+    auth_pipe::{DEVCENTER_CLIENT_ID, OAuthError, entra_v2_endpoint, unix_time_ms, valid_tenant},
+    private_file::write_private_json,
 };
 
 const DEVCENTER_API_VERSION: &str = "2024-02-01";
@@ -469,7 +469,7 @@ struct RefreshResponse {
 impl VaultInner {
     fn persist(&self, entry: &VaultEntry) -> Result<(), String> {
         if let Some(path) = &self.path {
-            write_vault(path, entry).map_err(|_| WRITE_VAULT_ERROR.to_owned())?;
+            write_private_json(path, entry).map_err(|_| WRITE_VAULT_ERROR.to_owned())?;
         }
         Ok(())
     }
@@ -589,37 +589,6 @@ fn load_vault(path: &Path) -> Result<Option<VaultEntry>, String> {
         return Err(READ_ERROR.to_owned());
     }
     Ok(Some(entry))
-}
-
-fn write_vault(path: &Path, entry: &VaultEntry) -> Result<(), io::Error> {
-    let directory = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut directories = fs::DirBuilder::new();
-    directories.recursive(true);
-    #[cfg(unix)]
-    directories.mode(0o700);
-    directories.create(directory)?;
-    let temporary = directory.join(format!(".devcenter-vault-{}.tmp", Uuid::new_v4()));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options.open(&temporary)?;
-    let result = (|| {
-        #[cfg(unix)]
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        serde_json::to_writer(&mut file, entry)?;
-        file.write_all(b"\n")?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
-    }
-    result
 }
 
 pub fn validate_devcenter_uri(raw: &str) -> Result<Url, String> {
@@ -789,6 +758,10 @@ async fn operation_result(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use uuid::Uuid;
+
     use super::*;
 
     #[test]

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { accessSync, constants, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { accessSync, constants, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, join, resolve } from 'node:path';
 
@@ -151,10 +151,17 @@ let scratch;
 let daemonToken;
 let cdp;
 let page;
+let refusalExpected = false;
 
 function checkHealth() {
   interruption.signal.throwIfAborted();
   for (const child of children) child.check();
+  const refusal = refusalExpected
+    ? browserErrors.findIndex((error) => error.includes('status of 409') && error.endsWith('/api/v1/sessions/open')) : -1;
+  if (refusal >= 0) {
+    browserErrors.splice(refusal, 1);
+    refusalExpected = false;
+  }
   if (browserErrors.length) throw new Error(`Unexpected browser errors:\n${browserErrors.join('\n')}`);
 }
 
@@ -206,15 +213,19 @@ try {
   scratch = mkdtempSync(join(tmpdir(), 'rdp-viewer-smoke-'));
   const stateDir = join(scratch, 'state');
   const inputLog = join(scratch, 'input.jsonl');
+  const certificate = 'c3'.repeat(32);
+  const certificateFile = join(scratch, 'certificate');
+  writeFileSync(certificateFile, certificate);
   const env = { ...process.env };
   for (const name of ['RDP_USE_LISTEN', 'RDP_USE_TOKEN', 'RDP_USE_AGENT_TOKEN', 'RDP_USE_AGENT_TARGETS',
     'RDP_USE_RECORDING', 'RDP_USE_RECORDING_DIR', 'RDP_USE_BOOTSTRAP_DRIVE_DIR']) delete env[name];
   children.push(startChild('daemon', daemonBin, [
     'daemon', '--listen', '127.0.0.1:0', '--worker-bin', workerBin, '--worker-backend', 'mock',
-    '--worker-arg', '--input-log', '--worker-arg', inputLog, '--viewer-dir', viewerDir,
+    '--worker-arg', '--input-log', '--worker-arg', inputLog,
+    '--worker-arg', '--certificate-file', '--worker-arg', certificateFile, '--viewer-dir', viewerDir,
     '--state-dir', stateDir, '--vault-path', join(scratch, 'vault.json'), '--recording', 'full',
   ], env));
-  const { url, operatorToken: token } = await waitFor('daemon.json', () => {
+  const { url, operatorToken: token, agentToken } = await waitFor('daemon.json', () => {
     try {
       return JSON.parse(readFileSync(join(stateDir, 'daemon.json'), 'utf8'));
     } catch (error) {
@@ -332,6 +343,29 @@ try {
   await waitFor('onboarding panel', () => evaluate(() =>
     Boolean(document.querySelector('[data-testid="desktop-onboarding"]')?.checkVisibility())));
   await auditDesignInvariants('onboarding');
+
+  const agentOpen = await fetch(new URL('/api/v1/sessions/open', url), {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${agentToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetId: 'direct-rdp://agent-host:3389', user: 'operator' }),
+    redirect: 'error', signal: AbortSignal.timeout(10_000),
+  });
+  const refusal = await agentOpen.text();
+  if (agentOpen.status !== 409 || !refusal.includes('CERTIFICATE_UNCONFIRMED') || refusal.includes(certificate)) {
+    throw new Error(`The agent should wait for a person and not see the certificate: ${refusal}`);
+  }
+  const shownCertificate = (dialog) => evaluate((selector) =>
+    document.querySelector(`${selector} [data-testid="certificate-sha256"]`)?.textContent.replaceAll(':', '').toLowerCase(), dialog);
+  await click('[data-testid="pending-certificate"]');
+  await waitFor('the certificate the agent ran into', async () =>
+    await shownCertificate('[data-testid="pending-certificate-dialog"][open]') === certificate);
+  await auditDesignInvariants('pending-certificate-dialog');
+  await click('[data-testid="pending-certificate-dialog"] button', 'Trust this server');
+  await waitFor('no certificate to be waiting', () => evaluate(() =>
+    !document.querySelector('[data-testid="pending-certificate"]') &&
+    !document.querySelector('[data-testid="pending-certificate-dialog"]')));
+  console.log('PASS: a person confirmed the server that the agent was stopped at');
+
   await click('button', 'New connection');
   console.log('PASS: Viewer loaded, passed WCAG AA & layout audit, and opened New connection');
 
@@ -355,9 +389,14 @@ try {
     }
   }, {
     'rdp-host': '127.0.0.1', 'rdp-port': '3389', 'rdp-username': 'operator',
-    'rdp-password': 'test-pass', 'rdp-tls-pin': `sha256:${'a'.repeat(64)}`,
+    'rdp-password': 'test-pass',
   });
+  refusalExpected = true;
   await click('dialog[open] button[type="submit"]', 'Connect');
+  await waitFor('the certificate to confirm', async () =>
+    await shownCertificate('[data-testid="new-connection-dialog"][open]') === certificate);
+  await auditDesignInvariants('certificate-confirmation');
+  await click('dialog[open] button', 'Trust and connect');
   await waitFor('a rendered remote desktop frame', () => evaluate(() => {
     const image = document.querySelector('img[data-testid="screen-media"]');
     return image?.complete && image.naturalWidth > 0 && image.naturalHeight > 0 &&

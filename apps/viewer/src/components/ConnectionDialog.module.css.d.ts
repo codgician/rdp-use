@@ -28,6 +28,7 @@ declare const styles: {
   readonly "dialog": string;
   readonly "field": string;
   readonly "fieldLabel": string;
+  readonly "fingerprint": string;
   readonly "footer": string;
   readonly "head": string;
   readonly "hint": string;

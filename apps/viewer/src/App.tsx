@@ -16,6 +16,7 @@ import { DesktopCanvas } from "./components/DesktopCanvas";
 import ui from "./styles/primitives.module.css";
 import type { DesktopGeometry, DesktopSource } from "./components/DesktopCanvas";
 import { NewConnectionDialog } from "./components/NewConnectionDialog";
+import { PendingCertificates } from "./components/PendingCertificates";
 import { SessionsPanel } from "./components/SessionsPanel";
 import { StepInspector } from "./components/StepInspector";
 import { TerminalsPanel } from "./components/TerminalsPanel";
@@ -695,6 +696,7 @@ export default function App() {
           </div>
 
           <div className={styles.toolbar}>
+            <PendingCertificates api={contextValue.api} className={styles.takeoverPill} />
             {takeoverSessions.length > 0 && takeoverSessions[0] && (
               <button
                 type="button"

@@ -472,6 +472,14 @@
   white-space: nowrap;
 }
 
+.fingerprint {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--font-size-caption);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .footer {
   display: flex;
   align-items: center;

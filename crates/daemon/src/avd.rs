@@ -1,15 +1,15 @@
 use std::{
     borrow::Cow,
-    fs::{self, File, OpenOptions},
+    fs::File,
     future::Future,
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use percent_encoding::percent_decode_str;
@@ -20,9 +20,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 use tokio::{runtime, sync::Mutex};
-use uuid::Uuid;
 
-use crate::auth_pipe::{OAuthError, unix_time_ms, valid_tenant};
+use crate::{
+    auth_pipe::{OAuthError, unix_time_ms, valid_tenant},
+    private_file::write_private_json,
+};
 
 pub const MSRDC_CLIENT_ID: &str = "a85cf173-4192-42f8-81fa-777a763e6e2c";
 const GATEWAY_SCOPE: &str = "https://www.wvd.microsoft.com/.default offline_access";
@@ -253,7 +255,7 @@ impl RdpTokenVault {
 impl VaultInner {
     fn persist(&self, entry: &VaultEntry) -> Result<(), AvdError> {
         if let Some(path) = &self.path {
-            write_vault(path, entry).map_err(|_| AvdError::WriteVault)?;
+            write_private_json(path, entry).map_err(|_| AvdError::WriteVault)?;
         }
         Ok(())
     }
@@ -431,37 +433,6 @@ fn load_vault(path: &Path) -> Result<Option<VaultEntry>, AvdError> {
         return Err(AvdError::ReadVault);
     }
     Ok(Some(entry))
-}
-
-fn write_vault(path: &Path, entry: &VaultEntry) -> Result<(), io::Error> {
-    let directory = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut directories = fs::DirBuilder::new();
-    directories.recursive(true);
-    #[cfg(unix)]
-    directories.mode(0o700);
-    directories.create(directory)?;
-    let temporary = directory.join(format!(".rdp-vault-{}.tmp", Uuid::new_v4()));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options.open(&temporary)?;
-    let result = (|| {
-        #[cfg(unix)]
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        serde_json::to_writer(&mut file, entry)?;
-        file.write_all(b"\n")?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
-    }
-    result
 }
 
 static AVD_HTTP_CLIENT: LazyLock<Result<Client, ()>> = LazyLock::new(|| {
@@ -707,6 +678,12 @@ fn parse_launch(bytes: &[u8], gateway_bearer: &str) -> Result<AvdConnectAuth, Av
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::fs;
+
+    #[cfg(unix)]
+    use uuid::Uuid;
+
     use super::*;
 
     #[test]

@@ -17,14 +17,13 @@ use crate::backend::{
 };
 
 const OK: c_int = 0;
-const TLS_REQUIRED: c_int = 2;
-const TLS_MISMATCH: c_int = 3;
-const INVALID_FRAME: c_int = 4;
-const DISCONNECTED: c_int = 5;
-const DVC_NOT_CONNECTED: c_int = 6;
-const DVC_TIMEOUT: c_int = 7;
-const CLIPBOARD_DISABLED: c_int = 9;
-const CLIPBOARD_ERROR: c_int = 10;
+const CERTIFICATE_UNTRUSTED: c_int = 2;
+const INVALID_FRAME: c_int = 3;
+const DISCONNECTED: c_int = 4;
+const DVC_NOT_CONNECTED: c_int = 5;
+const DVC_TIMEOUT: c_int = 6;
+const CLIPBOARD_DISABLED: c_int = 8;
+const CLIPBOARD_ERROR: c_int = 9;
 /// Mirrors the shim's `CLIP_MAX_TEXT_BYTES`.
 const MAX_CLIPBOARD_TEXT_BYTES: usize = 512 * 1024;
 const CLIPBOARD_TIMEOUT_MS: u32 = 5_000;
@@ -205,7 +204,7 @@ impl TransportBackend for FreeRdpBackend {
                 let username = c_text(&auth.username)?;
                 let password = c_text(&auth.password)?;
                 let domain = auth.domain.as_deref().map(c_text).transpose()?;
-                let pin = params.tls_fingerprint.map(sha256_pin).transpose()?;
+                let pin = params.tls_fingerprint.map(c_text).transpose()?;
                 options.host = host.as_ptr();
                 options.port = u32::from(port);
                 options.username = username.as_ptr();
@@ -497,26 +496,6 @@ fn c_text(value: &str) -> Result<CString, BackendError> {
     CString::new(value).map_err(|_| INVALID_AUTH)
 }
 
-fn sha256_pin(value: &str) -> Result<CString, BackendError> {
-    let pin = value
-        .get(..7)
-        .filter(|prefix| prefix.eq_ignore_ascii_case("sha256:"))
-        .map_or(value, |_| &value[7..]);
-    let mut count = 0;
-    let valid = pin.bytes().all(|byte| {
-        let hex = byte.is_ascii_hexdigit();
-        count += usize::from(hex);
-        hex || byte == b':'
-    });
-    if valid && count == 64 {
-        return c_text(pin);
-    }
-    Err(BackendError::new(
-        WorkerErrorCode::TlsVerificationRequired,
-        "direct-rdp requires a valid SHA-256 TLS certificate fingerprint pin",
-    ))
-}
-
 fn frame_len(width: u32, height: u32) -> Result<usize, BackendError> {
     match rgba_len(width, height) {
         Ok(len) if len <= MAX_FRAME_BYTES => Ok(len),
@@ -613,33 +592,20 @@ impl Connection {
             });
         }
         match result.status {
-            TLS_REQUIRED => {
+            CERTIFICATE_UNTRUSTED => {
                 // SAFETY: The shim writes the fingerprint with snprintf into a zeroed array.
                 let observed = unsafe { CStr::from_ptr(result.observed_sha256.as_ptr()) };
-                let mut err = BackendError::new(
-                    WorkerErrorCode::TlsVerificationRequired,
-                    "direct-rdp requires a SHA-256 TLS certificate fingerprint pin",
-                );
-                if !observed.is_empty() {
-                    err.message = format!(
-                        "{} (observed sha256: {})",
-                        err.message,
-                        observed.to_string_lossy()
-                    )
-                    .into();
-                }
-                Err(err)
+                Err(BackendError::untrusted_certificate(
+                    observed.to_string_lossy().replace(':', ""),
+                ))
             }
-            TLS_MISMATCH => Err(BackendError::new(
-                WorkerErrorCode::TlsFingerprintMismatch,
-                "direct-rdp TLS certificate does not match its SHA-256 pin",
-            )),
             INVALID_FRAME => Err(INVALID_GEOMETRY),
             _ => Err(BackendError {
                 code: WorkerErrorCode::ConnectionFailed,
                 message: format!("FreeRDP connection failed (0x{:08x})", result.native_error)
                     .into(),
                 disconnect: None,
+                certificate_sha256: None,
             }),
         }
     }

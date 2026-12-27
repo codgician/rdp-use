@@ -31,6 +31,7 @@ use uuid::Uuid;
 
 use crate::{
     avd::{self, AvdError, RdpTokenVault},
+    certificates::{CertificateStore, PendingCertificate, parse_sha256},
     devcenter::DevCenterVault,
     observe::{Frame, ObservationMode, Observations, valid_geometry},
     trajectory::{self, RecordingInfo, TrajectoryStore, read_events},
@@ -73,6 +74,9 @@ pub struct DaemonConfig {
     pub worker: WorkerConfig,
     pub recording_dir: PathBuf,
     pub vault_path: Option<PathBuf>,
+    /// Where the server certificates that a person confirmed are kept; `None` forgets
+    /// them when the daemon stops.
+    pub certificates_path: Option<PathBuf>,
     // @compass configurable-recording-detail
     pub recording: RecordingDetail,
     /// Automatically recover transient disconnects in the background with bounded backoff.
@@ -87,6 +91,7 @@ impl Default for DaemonConfig {
             worker: WorkerConfig::default(),
             recording_dir: std::env::temp_dir().join("rdp-use-recordings"),
             vault_path: None,
+            certificates_path: None,
             recording: RecordingDetail::default(),
             auto_reconnect: true,
             recovery_backoffs: RECOVERY_BACKOFFS.to_vec(),
@@ -206,6 +211,25 @@ pub enum DaemonError {
     Avd(#[from] AvdError),
     #[error("trajectory storage failed: {0}")]
     Trajectory(#[from] io::Error),
+    /// Only a person may be shown `certificate`, so the message leaves its fingerprint out.
+    /// @compass person-confirms-server-certificate
+    #[error(
+        "{0} presented {1}. A person has to confirm it in the viewer or with `rdp-use trust {0}`; after that, open the session again",
+        .certificate.target_id,
+        if .certificate.confirmed_sha256.is_some() {
+            "a different certificate from the one a person confirmed, so it may be another machine posing as this one"
+        } else {
+            "a certificate that nobody has confirmed yet"
+        }
+    )]
+    CertificateUnconfirmed {
+        certificate: Box<PendingCertificate>,
+        caller: Caller,
+    },
+    #[error("the server's certificate does not match tlsFingerprint")]
+    CertificateMismatch,
+    #[error("could not read or save the confirmed server certificates: {0}")]
+    Certificates(io::Error),
     #[error("daemon session registry is unavailable")]
     Internal,
 }
@@ -288,11 +312,13 @@ struct RecoveryRuntime {
     auto_reconnect: bool,
     recovery_backoffs: Vec<Duration>,
     vault: Arc<RdpTokenVault>,
+    certificates: Arc<CertificateStore>,
 }
 
 pub struct DaemonCore {
     config: DaemonConfig,
     vault: Arc<RdpTokenVault>,
+    certificates: Arc<CertificateStore>,
     devcenter: DevCenterVault,
     targets: RwLock<HashMap<CanonicalTarget, TargetHandle>>,
     connect_progress: Mutex<HashMap<String, ConnectProgress>>,
@@ -428,6 +454,7 @@ impl DaemonCore {
             .map(|path| path.with_file_name("devcenter-vault.json"));
         Self {
             vault: Arc::new(RdpTokenVault::new(config.vault_path.take())),
+            certificates: Arc::new(CertificateStore::new(config.certificates_path.take())),
             devcenter: DevCenterVault::new(devcenter_vault_path),
             config,
             targets: RwLock::new(HashMap::new()),
@@ -443,6 +470,7 @@ impl DaemonCore {
             auto_reconnect: self.config.auto_reconnect,
             recovery_backoffs: self.config.recovery_backoffs.clone(),
             vault: Arc::clone(&self.vault),
+            certificates: Arc::clone(&self.certificates),
         })
     }
 
@@ -509,6 +537,52 @@ impl DaemonCore {
             .ok_or(DaemonError::SessionNotFound)
     }
 
+    pub fn pending_certificates(&self) -> Result<Vec<PendingCertificate>, DaemonError> {
+        self.certificates
+            .pending()
+            .map_err(DaemonError::Certificates)
+    }
+
+    pub fn confirm_certificate(
+        &self,
+        target: &CanonicalTarget,
+        sha256: &str,
+    ) -> Result<(), DaemonError> {
+        if self
+            .certificates
+            .confirm(target, sha256)
+            .map_err(DaemonError::Certificates)?
+        {
+            Ok(())
+        } else {
+            Err(DaemonError::InvalidRequest(
+                "this certificate is not waiting for confirmation; try to connect again and check the new fingerprint",
+            ))
+        }
+    }
+
+    /// The only certificate to accept from `target`, unless the host's own trust decides.
+    fn expected_certificate(
+        &self,
+        target: &CanonicalTarget,
+        given: Option<&String>,
+        caller: Caller,
+    ) -> Result<Option<String>, DaemonError> {
+        let confirmed = self
+            .certificates
+            .confirmed(target)
+            .map_err(DaemonError::Certificates)?;
+        if caller == Caller::Agent
+            && let (Some(given), Some(confirmed)) = (given, &confirmed)
+            && given != confirmed
+        {
+            return Err(DaemonError::InvalidRequest(
+                "tlsFingerprint differs from the certificate a person confirmed for this server; leave it out to use the confirmed one",
+            ));
+        }
+        Ok(given.cloned().or(confirmed))
+    }
+
     pub fn open_session(&self, request: OpenSessionRequest) -> Result<SessionSummary, DaemonError> {
         self.open_session_as(request, Caller::LocalOperator)
     }
@@ -529,8 +603,13 @@ impl DaemonCore {
                 .or_insert_with(|| Arc::new(Mutex::new(Target::new()))),
         );
         let mut prefs = request.prefs(ConnectionPrefs::default());
-        let mut tls_fingerprint = request.tls_fingerprint.take();
-        let pending_recovery = {
+        let mut tls_fingerprint = match request.tls_fingerprint.take() {
+            Some(value) => Some(parse_sha256(&value).ok_or(DaemonError::InvalidRequest(
+                "tlsFingerprint must be a SHA-256 fingerprint of 64 hex digits",
+            ))?),
+            None => None,
+        };
+        let (pending_recovery, certificate) = {
             let mut target = lock(&handle)?;
             self.refresh_target(&handle, &mut target);
             if let Some(active) = &mut target.session {
@@ -556,12 +635,9 @@ impl DaemonCore {
             if !valid_geometry(prefs.width, prefs.height) {
                 return Err(DaemonError::InvalidRequest("invalid desktop dimensions"));
             }
-            if tls_fingerprint.as_ref().is_some_and(|pin| pin.len() > 102) {
-                return Err(DaemonError::InvalidRequest(
-                    "TLS fingerprint exceeds the size limit",
-                ));
-            }
-            target.take_recovery()
+            let certificate =
+                self.expected_certificate(&request.target_id, tls_fingerprint.as_ref(), caller)?;
+            (target.take_recovery(), certificate)
         };
         if let Some(task) = pending_recovery {
             task.cancel_and_drain();
@@ -639,7 +715,7 @@ impl DaemonCore {
             generation,
             prefs,
             ConnectAuth {
-                tls_fingerprint: tls_fingerprint.clone(),
+                tls_fingerprint: certificate,
                 direct_auth: request.direct_auth,
                 avd_auth,
             },
@@ -648,6 +724,18 @@ impl DaemonCore {
         )
         .map_err(|error| match error {
             WorkerError::Token(error) => DaemonError::Avd(error),
+            WorkerError::UntrustedCertificate(_) if tls_fingerprint.is_some() => {
+                DaemonError::CertificateMismatch
+            }
+            WorkerError::UntrustedCertificate(sha256) => {
+                match self.certificates.hold(&request.target_id, sha256) {
+                    Ok(certificate) => DaemonError::CertificateUnconfirmed {
+                        certificate: Box::new(certificate),
+                        caller,
+                    },
+                    Err(error) => DaemonError::Certificates(error),
+                }
+            }
             error => DaemonError::WorkerUnavailable(error.to_string()),
         })?;
         if !valid_geometry(width, height) {
@@ -1110,11 +1198,10 @@ fn is_non_retryable_avd_error(error: &AvdError) -> bool {
 fn is_non_retryable_worker_error(error: &WorkerError) -> bool {
     match error {
         WorkerError::Token(avd) => is_non_retryable_avd_error(avd),
+        WorkerError::UntrustedCertificate(_) => true,
         WorkerError::Rejected(code, _) => matches!(
             code,
-            WorkerErrorCode::TlsVerificationRequired
-                | WorkerErrorCode::TlsFingerprintMismatch
-                | WorkerErrorCode::InvalidTarget
+            WorkerErrorCode::InvalidTarget
                 | WorkerErrorCode::IncompatibleVersion
                 | WorkerErrorCode::InvalidFrameGeometry
         ),
@@ -1186,6 +1273,16 @@ fn run_recovery_loop(
             return;
         }
 
+        let certificate = match &profile.tls_fingerprint {
+            Some(given) => Some(given.clone()),
+            None => match runtime.certificates.confirmed(&profile.target_id) {
+                Ok(confirmed) => confirmed,
+                Err(error) => {
+                    last_error = DaemonError::Certificates(error).to_string();
+                    break;
+                }
+            },
+        };
         let token_vault = (is_avd && profile.allow_vault).then_some(runtime.vault.as_ref());
         let on_end = make_on_end(
             Arc::downgrade(&handle),
@@ -1198,7 +1295,7 @@ fn run_recovery_loop(
             next_generation,
             profile.prefs,
             ConnectAuth {
-                tls_fingerprint: profile.tls_fingerprint.clone(),
+                tls_fingerprint: certificate,
                 direct_auth: profile.direct_auth.clone(),
                 avd_auth,
             },
@@ -1294,6 +1391,12 @@ fn run_recovery_loop(
             Err(error) => {
                 let stop = is_non_retryable_worker_error(&error);
                 last_error = error.to_string();
+                if let WorkerError::UntrustedCertificate(sha256) = error
+                    && profile.tls_fingerprint.is_none()
+                    && let Err(error) = runtime.certificates.hold(&profile.target_id, sha256)
+                {
+                    last_error = DaemonError::Certificates(error).to_string();
+                }
                 if stop {
                     break;
                 }

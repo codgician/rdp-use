@@ -5,7 +5,7 @@ use ts_rs::TS;
 
 use crate::{CanonicalTarget, ConnectionPrefs, InputAction};
 
-pub const IPC_VERSION: u32 = 2;
+pub const IPC_VERSION: u32 = 3;
 /// Maximum decoded RGBA framebuffer size (sufficient for a 3840×2160 desktop).
 pub const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_IPC_REQUEST_BYTES: usize = 1024 * 1024;
@@ -138,8 +138,7 @@ pub enum WorkerErrorCode {
     StaleSession,
     InvalidTarget,
     InvalidFrameGeometry,
-    TlsVerificationRequired,
-    TlsFingerprintMismatch,
+    CertificateUntrusted,
     ConnectionFailed,
     NotYetImplemented,
     InputLogFailed,
@@ -240,6 +239,9 @@ pub enum WorkerResponse {
         generation: Option<u64>,
         code: WorkerErrorCode,
         message: String,
+        /// The certificate the server presented, with `CertificateUntrusted`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        certificate_sha256: Option<String>,
     },
 }
 

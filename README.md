@@ -45,7 +45,7 @@ Add `rdp-use mcp` to your MCP client configuration (it automatically starts and 
 
 Available MCP tools include `session_open` / `session_list` / `session_close`, `desktop_observe`, `desktop_input`, `guest_info`, `command_run`, `terminal_*`, `file_*`, `recording_*`, `trajectory_list`, and `auth_status`.
 
-To connect to a Windows machine directly, call `session_open` with `targetId` (`direct-rdp://host:3389`), `user`, `password`, and `tlsFingerprint`, the SHA-256 fingerprint of the server's certificate.
+To connect to a Windows machine directly, call `session_open` with `targetId` (`direct-rdp://host:3389`), `user`, and `password`. The first time a machine presents a self-signed certificate, which is the Windows default, confirm it in the viewer or with `rdp-use trust direct-rdp://host:3389`, then open the session again.
 
 ### 3. Open the Live Workbench
 

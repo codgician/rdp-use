@@ -145,6 +145,8 @@ pub async fn serve(
         .route("/devbox/pools", post(devbox_pools))
         .route("/devbox/create", post(devbox_create))
         .route("/devbox/power", post(devbox_power))
+        .route("/certificates/pending", get(pending_certificates))
+        .route("/certificates/confirm", post(confirm_certificate))
         .route("/sessions", get(list_sessions))
         .route("/sessions/connect-progress", get(connect_progress))
         .route("/sessions/open", post(open_session))
@@ -848,6 +850,40 @@ async fn connect_progress(
     Json(ConnectProgressResponse { in_progress })
 }
 
+async fn pending_certificates(
+    State(state): State<AppState>,
+    Extension(access): Extension<Access>,
+) -> Result<impl IntoResponse, DaemonError> {
+    if access.caller != Caller::LocalOperator {
+        return Err(DaemonError::Forbidden);
+    }
+    let certificates = blocking(Arc::clone(&state.core), DaemonCore::pending_certificates).await?;
+    Ok(Json(json!({ "certificates": certificates })))
+}
+
+#[derive(Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ConfirmCertificateRequest {
+    target_id: CanonicalTarget,
+    /// The fingerprint the person was shown.
+    sha256: String,
+}
+
+async fn confirm_certificate(
+    State(state): State<AppState>,
+    Extension(access): Extension<Access>,
+    Json(request): Json<ConfirmCertificateRequest>,
+) -> Result<impl IntoResponse, DaemonError> {
+    if access.caller != Caller::LocalOperator {
+        return Err(DaemonError::Forbidden);
+    }
+    blocking(Arc::clone(&state.core), move |core| {
+        core.confirm_certificate(&request.target_id, &request.sha256)
+    })
+    .await?;
+    Ok(Json(json!({ "confirmed": true })))
+}
+
 async fn open_session(
     State(state): State<AppState>,
     Extension(access): Extension<Access>,
@@ -1234,6 +1270,23 @@ impl IntoResponse for DaemonError {
                 )
                     .into_response();
             }
+            CertificateUnconfirmed {
+                certificate,
+                caller: Caller::LocalOperator,
+            } => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": "CERTIFICATE_UNCONFIRMED",
+                        "message": self.to_string(),
+                        "certificate": certificate,
+                    })),
+                )
+                    .into_response();
+            }
+            CertificateUnconfirmed { .. } => (StatusCode::CONFLICT, "CERTIFICATE_UNCONFIRMED"),
+            CertificateMismatch => (StatusCode::CONFLICT, "CERTIFICATE_MISMATCH"),
+            Certificates(_) => (StatusCode::INTERNAL_SERVER_ERROR, "CERTIFICATE_STORE_ERROR"),
             PreferenceConflict => (StatusCode::CONFLICT, "PREFERENCE_CONFLICT"),
             SessionNotFound => (StatusCode::NOT_FOUND, "SESSION_NOT_FOUND"),
             RecordingNotFound => (StatusCode::NOT_FOUND, "RECORDING_NOT_FOUND"),

@@ -18,10 +18,12 @@ use ts_rs::TS;
 
 use crate::{
     avd::VaultStatus,
+    certificates::PendingCertificate,
     devcenter::{DevBoxPool, DevBoxProject, DevBoxSummary, DevCenterAuthStatus, PowerAction},
     server::{
-        AuthLoginRequest, AuthLoginResponse, AuthLoginScope, ConnectProgressResponse,
-        DevBoxListRequest, DevBoxPowerRequest, ObserveRequest, SessionConflict, StreamFrame,
+        AuthLoginRequest, AuthLoginResponse, AuthLoginScope, ConfirmCertificateRequest,
+        ConnectProgressResponse, DevBoxListRequest, DevBoxPowerRequest, ObserveRequest,
+        SessionConflict, StreamFrame,
     },
     session::{ConnectProgress, ConnectStage, OpenSessionRequest},
 };
@@ -59,6 +61,7 @@ fn export_ts_bindings() {
     ClipboardReadResponse::export_all_to(&out_dir).unwrap();
     ClipboardWriteRequest::export_all_to(&out_dir).unwrap();
     ClipboardWriteResponse::export_all_to(&out_dir).unwrap();
+    ConfirmCertificateRequest::export_all_to(&out_dir).unwrap();
     DesktopInputRequest::export_all_to(&out_dir).unwrap();
     DesktopInputResponse::export_all_to(&out_dir).unwrap();
     DesktopObserveRequest::export_all_to(&out_dir).unwrap();
@@ -79,6 +82,7 @@ fn export_ts_bindings() {
     ConnectStage::export_all_to(&out_dir).unwrap();
     OpenSessionRequest::export_all_to(&out_dir).unwrap();
     PayloadStatus::export_all_to(&out_dir).unwrap();
+    PendingCertificate::export_all_to(&out_dir).unwrap();
     PowerAction::export_all_to(&out_dir).unwrap();
     RecordingDetail::export_all_to(&out_dir).unwrap();
     Rect::export_all_to(&out_dir).unwrap();
