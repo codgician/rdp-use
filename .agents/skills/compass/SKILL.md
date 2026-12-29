@@ -29,12 +29,14 @@ If `docs/principles.md` has no records yet, ask the owner for their current goal
 
 | Record | Write or update it when | Leave out |
 |---|---|---|
-| Fact, `docs/facts.md` | Verified external behavior limits a choice, a contract or how code must be written, as with a workaround | Guesses, internal details, repeated observations |
+| Fact, `docs/facts/<dependency>.md` | Verified external behavior limits a choice, a contract or how code must be written, as with a workaround | Guesses, internal details, repeated observations |
 | Decision, `docs/decisions/<slug>.md` | A lasting choice has a real cost, relies on a new external condition, moves a boundary, or replaces an earlier choice | Routine fixes, refactors, work logs |
 | Spec, `docs/specs/<area>.md` | What a user or consumer can rely on changes, including failure and compatibility behavior | Fixes that restore an existing promise, private changes |
 | Principle, `docs/principles.md` | The owner approves a lasting priority | Anything the owner has not approved |
 
-Most changes need no record. Write one when a new session next week would choose wrongly without it.
+Most changes need no record. Write one when a new session in this repository next week would choose wrongly without it.
+
+Records cover this repository only. If a choice is about another repository, record it there when that repository uses Compass; otherwise follow its own conventions.
 
 Owners rarely announce a lasting choice. Watch for corrections ("I thought we agreed not to…"), preferences behind a request, and short approvals ("yes, do that") of something you proposed; in the last case the choice is in your message, not theirs.
 
@@ -53,6 +55,6 @@ If you touched any record, run `compass check`. It validates structure, not agre
 
 ## Feedback on Compass
 
-Add a line to `.compass/feedback.md` when Compass itself got in the way or fell short: a reminder that did not apply, an error you could not act on, nothing that fits what you needed to record, or the owner asking why something was not recorded. Say what happened and what would have helped. Write nothing when things went well.
+Add a line to `.compass/feedback.md` when Compass itself got in the way or fell short: a reminder that did not apply, an error you could not act on, nothing that fits what you needed to record, or the owner asking why something was, or was not, recorded. Say what happened and what would have helped. Write nothing when things went well.
 
 The file stays in this clone. Do not send it anywhere, and do not edit this skill's directory; `compass update` replaces it.
