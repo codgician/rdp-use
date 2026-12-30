@@ -146,7 +146,7 @@
                 ./Cargo.toml
                 ./Cargo.lock
                 ./crates
-                ./tests
+                ./tests/beacons
               ];
             };
             cargoLock.lockFile = ./Cargo.lock;
@@ -188,6 +188,23 @@
             rdp-use
             ;
           default = rdp-use;
+        }
+      );
+
+      checks = forAllSystems (
+        {
+          pkgs,
+          system,
+          isLinux,
+          ...
+        }:
+        pkgs.lib.optionalAttrs isLinux {
+          gnome-remote-login = pkgs.testers.runNixOSTest (
+            import ./tests/nixos/gnome-remote-login.nix {
+              inherit pkgs;
+              inherit (self.packages.${system}) rdp-use;
+            }
+          );
         }
       );
 

@@ -1,4 +1,7 @@
-use std::io::{self, BufRead, Read, Write};
+use std::{
+    fmt,
+    io::{self, BufRead, Read, Write},
+};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use ts_rs::TS;
@@ -19,7 +22,7 @@ pub struct WorkerHandshake {
     pub version: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DirectRdpAuth {
     pub username: String,
@@ -27,6 +30,15 @@ pub struct DirectRdpAuth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub domain: Option<String>,
+}
+
+impl fmt::Debug for DirectRdpAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DirectRdpAuth")
+            .field("username", &self.username)
+            .field("domain", &self.domain)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

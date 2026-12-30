@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 const USAGE: &str = "\
 Usage:
-  rdp-use daemon [--listen LOOPBACK:PORT] [--worker-bin PATH] [--worker-backend mock|freerdp] [--worker-arg ARG]... [--recording metadata|full] [--recording-dir PATH] [--vault-path PATH] [--viewer-dir PATH] [--state-dir PATH]
+  rdp-use daemon [--listen LOOPBACK:PORT] [--worker-bin PATH] [--worker-backend mock|freerdp] [--worker-arg ARG]... [--recording metadata|full] [--recording-dir PATH] [--vault-path PATH] [--rdp-credentials-file PATH] [--viewer-dir PATH] [--state-dir PATH]
   rdp-use mcp [--daemon-url URL] [--token AGENT_TOKEN] [--state-dir PATH] [--no-autostart]
   rdp-use trust [CANONICAL_TARGET] [--daemon-url URL] [--token TOKEN] [--state-dir PATH]
   rdp-use auth status [--scope all|rdp|devcenter] [--daemon-url URL] [--token TOKEN] [--state-dir PATH]
@@ -36,6 +36,7 @@ Usage:
   rdp-use eval diff BASELINE_JSON CANDIDATE_JSON
 
 Trust lists the server certificates waiting for a person, or asks you to confirm the one from CANONICAL_TARGET.
+For Direct RDP automation, give the daemon an operator-only credentials file, never a password on the command line or in MCP.
 A full recording keeps screenshots, typed text, clipboard, commands, and their output on this machine; the default keeps metadata only.
 Auth login and status default to --scope all; auth import defaults to --scope rdp.
 Eval run exits non-zero when the scenario fails or, with --baseline, regresses; eval diff exits non-zero on regressions.";
@@ -129,6 +130,11 @@ async fn run_daemon(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::
             Some("--vault-path") => {
                 let path = iter.next().ok_or("--vault-path needs a path")?;
                 daemon.vault_path = (!path.is_empty()).then(|| PathBuf::from(path));
+            }
+            Some("--rdp-credentials-file") => {
+                daemon.rdp_credentials_file = Some(PathBuf::from(
+                    iter.next().ok_or("--rdp-credentials-file needs a path")?,
+                ));
             }
             Some("--viewer-dir") => {
                 viewer_dir = Some(PathBuf::from(

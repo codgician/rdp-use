@@ -510,28 +510,6 @@ fn tool_text(value: &Value) -> Value {
     })
 }
 
-/// The daemon takes credentials as one `directAuth` object; the tool takes them flat,
-/// with the sign-in name given once as `user`.
-fn session_open_body(mut args: Value) -> Result<Value, &'static str> {
-    let body = args
-        .as_object_mut()
-        .ok_or("session_open arguments must be an object")?;
-    let domain = body.remove("domain");
-    let Some(password) = body.remove("password") else {
-        return if domain.is_some() {
-            Err("domain needs a password")
-        } else {
-            Ok(args)
-        };
-    };
-    let mut auth = json!({ "username": body.get("user"), "password": password });
-    if let Some(domain) = domain {
-        auth["domain"] = domain;
-    }
-    body.insert("directAuth".to_owned(), auth);
-    Ok(args)
-}
-
 async fn dispatch_tool(client: &DaemonClient, name: &str, args: Value) -> Value {
     match name {
         "session_list" => match client.get_json("/sessions").await {
@@ -539,11 +517,13 @@ async fn dispatch_tool(client: &DaemonClient, name: &str, args: Value) -> Value 
             Err(e) => tool_error(e),
         },
         "session_open" => {
-            let body = match session_open_body(args) {
-                Ok(body) => body,
-                Err(e) => return tool_error(e),
-            };
-            match client.post_json("/sessions/open", &body).await {
+            if ["password", "domain", "directAuth", "avdAuth"]
+                .iter()
+                .any(|name| args.get(name).is_some())
+            {
+                return tool_error("session_open does not accept credentials; ask the operator to configure them in the daemon");
+            }
+            match client.post_json("/sessions/open", &args).await {
                 Ok(v) => tool_text(&v),
                 Err(e) => tool_error(e),
             }
@@ -787,7 +767,7 @@ fn tool_definitions() -> Value {
             },
             {
                 "name": "session_open",
-            "description": "Open an RDP session to a direct-rdp:// or avd-devbox:// target. A direct-rdp:// target needs password. The first time a server presents a self-signed certificate, this fails with CERTIFICATE_UNCONFIRMED until a person confirms it; ask them to, then try again. Refuses with SESSION_CONFLICT if another user is active unless force: true is passed after owner confirmation.",
+            "description": "Open an RDP session to a direct-rdp:// or avd-devbox:// target. Direct RDP uses credentials the operator has configured in the daemon for this target and user; never ask for a password. The first time a server presents a self-signed certificate, this fails with CERTIFICATE_UNCONFIRMED until a person confirms it; ask them to, then try again. Refuses with SESSION_CONFLICT if another user is active unless force: true is passed after owner confirmation.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -797,8 +777,6 @@ fn tool_definitions() -> Value {
                     "width": { "type": "integer", "minimum": 320, "maximum": 7680 },
                     "height": { "type": "integer", "minimum": 200, "maximum": 4320 },
                     "tlsFingerprint": { "type": "string", "description": "SHA-256 fingerprint of the only server certificate to accept, as 64 hex digits, optionally with colons or a sha256: prefix. Usually left out. Use only one the operator gave you, never one read from the server." },
-                    "password": { "type": "string", "description": "Password for direct-rdp:// targets. Kept in memory only and never recorded." },
-                    "domain": { "type": "string", "description": "Windows domain for direct-rdp:// targets, given together with password." },
                     "clipboard": { "type": "boolean", "description": "Enable RDP text clipboard redirection (default true)." },
                     "reducedEffects": { "type": "boolean" }
                 },

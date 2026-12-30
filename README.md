@@ -45,7 +45,9 @@ Add `rdp-use mcp` to your MCP client configuration (it automatically starts and 
 
 Available MCP tools include `session_open` / `session_list` / `session_close`, `desktop_observe`, `desktop_input`, `guest_info`, `command_run`, `terminal_*`, `file_*`, `recording_*`, `trajectory_list`, and `auth_status`.
 
-To connect to a Windows machine directly, call `session_open` with `targetId` (`direct-rdp://host:3389`), `user`, and `password`. The first time a machine presents a self-signed certificate, which is the Windows default, confirm it in the viewer or with `rdp-use trust direct-rdp://host:3389`, then open the session again.
+To automate a Direct RDP connection, have the operator prepare a private JSON file (mode `0600` on Unix) with an array of entries: `targetId`, `user`, `password`, and optional `domain`. The operator starts `rdp-use daemon --rdp-credentials-file /path/to/private.json`; configure the MCP client to run `rdp-use mcp --no-autostart`. Call `session_open` with only the target ID (for example `direct-rdp://host:3389`) and user. Never give the model the file contents or the password.
+
+The first time a machine presents a self-signed certificate, confirm it in the viewer or with `rdp-use trust direct-rdp://host:3389`, then open the session again. An operator can also enter a password directly in the workbench for a manual connection.
 
 ### 3. Open the Live Workbench
 

@@ -193,7 +193,7 @@ impl TransportBackend for FreeRdpBackend {
                 let auth = params.direct_auth.ok_or_else(|| {
                     BackendError::new(
                         WorkerErrorCode::ConnectionFailed,
-                        "direct-rdp credentials are required",
+                        "ask the operator to configure Direct RDP credentials for this target and user",
                     )
                 })?;
                 let (host, port) = params

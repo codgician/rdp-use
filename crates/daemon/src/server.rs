@@ -4,6 +4,7 @@ use axum::{
     Extension, Json, Router,
     extract::{
         DefaultBodyLimit, Path, Query, Request, State,
+        rejection::JsonRejection,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header, uri::Authority},
@@ -887,8 +888,10 @@ async fn confirm_certificate(
 async fn open_session(
     State(state): State<AppState>,
     Extension(access): Extension<Access>,
-    Json(request): Json<OpenSessionRequest>,
+    request: Result<Json<OpenSessionRequest>, JsonRejection>,
 ) -> Result<impl IntoResponse, DaemonError> {
+    let Json(request) =
+        request.map_err(|_| DaemonError::InvalidRequest("invalid session open request"))?;
     access.check(&request.target_id)?;
     let session = blocking(Arc::clone(&state.core), move |core| {
         core.open_session_as(request, access.caller)
@@ -1286,6 +1289,11 @@ impl IntoResponse for DaemonError {
             }
             CertificateUnconfirmed { .. } => (StatusCode::CONFLICT, "CERTIFICATE_UNCONFIRMED"),
             CertificateMismatch => (StatusCode::CONFLICT, "CERTIFICATE_MISMATCH"),
+            DirectCredentialsRequired => (StatusCode::CONFLICT, "DIRECT_RDP_AUTH_REQUIRED"),
+            DirectCredentialsFile => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DIRECT_RDP_CREDENTIALS_FILE",
+            ),
             Certificates(_) => (StatusCode::INTERNAL_SERVER_ERROR, "CERTIFICATE_STORE_ERROR"),
             PreferenceConflict => (StatusCode::CONFLICT, "PREFERENCE_CONFLICT"),
             SessionNotFound => (StatusCode::NOT_FOUND, "SESSION_NOT_FOUND"),

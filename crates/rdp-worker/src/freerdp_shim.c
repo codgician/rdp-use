@@ -9,6 +9,7 @@
 #include <freerdp/addin.h>
 #include <freerdp/channels/cliprdr.h>
 #include <freerdp/channels/geometry.h>
+#include <freerdp/channels/rdpgfx.h>
 #include <freerdp/channels/video.h>
 #include <freerdp/client/cliprdr.h>
 #include <freerdp/crypto/certificate.h>
@@ -21,6 +22,7 @@
 #include <freerdp/client/file.h>
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/input.h>
+#include <freerdp/redirection.h>
 #include <freerdp/settings.h>
 #include <freerdp/update.h>
 #include <winpr/crt.h>
@@ -45,7 +47,7 @@ static const char *const DVC_CHANNEL_NAMES[DVC_CHANNEL_COUNT] = {
 enum { SHIM_OK, SHIM_CONNECTION_FAILED, SHIM_CERTIFICATE_UNTRUSTED,
        SHIM_INVALID_FRAME, SHIM_DISCONNECTED, SHIM_DVC_NOT_CONNECTED,
        SHIM_DVC_TIMEOUT, SHIM_DVC_ERROR, SHIM_CLIPBOARD_DISABLED, SHIM_CLIPBOARD_ERROR };
-enum { RDP_NEG_HYBRID = 2, RDP_NEG_HYBRID_EX = 8, RDP_NEG_RDSAAD = 16 };
+enum { RDP_NEG_HYBRID = 2, RDP_NEG_RDSTLS = 4, RDP_NEG_HYBRID_EX = 8, RDP_NEG_RDSAAD = 16 };
 
 typedef struct {
     const char *host, *username, *password, *domain, *pin;
@@ -115,6 +117,8 @@ struct RdpShim {
     ConnectResult *result;
     size_t max_frame_bytes;
     BOOL avd;
+    BOOL direct_broker_verified;
+    BOOL direct_redirect;
     pEndPaint original_end_paint;
     DvcSlot dvc[DVC_CHANNEL_COUNT];
     DvcPlugin dvc_plugin;
@@ -592,9 +596,10 @@ static UINT clip_on_server_data_response(CliprdrClientContext *clip,
 
 /* Channels whose FreeRDP handlers draw into the GDI framebuffer.
  * @compass freerdp-client-context-handlers */
-static BOOL is_video_channel(const char *name)
+static BOOL is_gdi_channel(const char *name)
 {
-    return strcmp(name, GEOMETRY_DVC_CHANNEL_NAME) == 0 ||
+    return strcmp(name, RDPGFX_DVC_CHANNEL_NAME) == 0 ||
+           strcmp(name, GEOMETRY_DVC_CHANNEL_NAME) == 0 ||
            strcmp(name, VIDEO_CONTROL_DVC_CHANNEL_NAME) == 0 ||
            strcmp(name, VIDEO_DATA_DVC_CHANNEL_NAME) == 0;
 }
@@ -618,7 +623,7 @@ static void on_channel_connected(void *context, const ChannelConnectedEventArgs 
         shim->clip_req_in_flight = FALSE;
         LeaveCriticalSection(&shim->clip_lock);
     }
-    if (is_video_channel(e->name))
+    if (is_gdi_channel(e->name))
         freerdp_client_OnChannelConnectedEventHandler(context, e);
 }
 
@@ -639,7 +644,7 @@ static void on_channel_disconnected(void *context, const ChannelDisconnectedEven
         clip->custom = NULL;
         LeaveCriticalSection(&shim->clip_lock);
     }
-    if (is_video_channel(e->name))
+    if (is_gdi_channel(e->name))
         freerdp_client_OnChannelDisconnectedEventHandler(context, e);
 }
 
@@ -685,20 +690,29 @@ static DWORD verify_certificate_ex(freerdp *instance, const char *host, UINT16 p
         freerdp_settings_get_bool(shim->context.settings, FreeRDP_AadSecurity) &&
         freerdp_settings_get_bool(shim->context.settings, FreeRDP_GatewayArmTransport))
         return 2;
-    if (!shim->handshake || !pem || !(flags & VERIFY_CERT_FLAG_FP_IS_PEM))
+    if ((!shim->handshake && !shim->direct_redirect) || !pem || !(flags & VERIFY_CERT_FLAG_FP_IS_PEM))
         return 0;
 
     rdpCertificate *cert = freerdp_certificate_new_from_pem(pem);
     DWORD accepted = 0;
     if (shim->avd) {
         accepted = outer && cert && system_trusts(cert, host);
-    } else if (cert && !outer && !(flags & VERIFY_CERT_FLAG_REDIRECT) &&
-               /* No certificate permits a downgrade from NLA. */
+    } else if (cert && !outer && shim->direct_redirect &&
+               (flags & VERIFY_CERT_FLAG_REDIRECT) && protocol == RDP_NEG_RDSTLS) {
+        const rdpCertificate *target = freerdp_settings_get_pointer(
+            shim->context.settings, FreeRDP_RedirectionTargetCertificate);
+        char *expected = target ? freerdp_certificate_get_fingerprint_by_hash(target, "sha256") : NULL;
+        char *observed = freerdp_certificate_get_fingerprint_by_hash(cert, "sha256");
+        accepted = fingerprint_matches(expected, observed);
+        free(expected);
+        free(observed);
+    } else if (cert && !outer && !shim->direct_redirect && !(flags & VERIFY_CERT_FLAG_REDIRECT) &&
                (protocol == RDP_NEG_HYBRID || protocol == RDP_NEG_HYBRID_EX)) {
         /* @compass person-confirms-server-certificate */
         const char *pin = shim->handshake->pin;
         char *observed = freerdp_certificate_get_fingerprint_by_hash(cert, "sha256");
         accepted = pin ? fingerprint_matches(pin, observed) : system_trusts(cert, host);
+        shim->direct_broker_verified = accepted != 0;
         if (!accepted && observed) {
             snprintf(shim->result->observed_sha256, sizeof(shim->result->observed_sha256), "%s", observed);
             shim->result->status = SHIM_CERTIFICATE_UNTRUSTED;
@@ -707,6 +721,29 @@ static DWORD verify_certificate_ex(freerdp *instance, const char *host, UINT16 p
     }
     freerdp_certificate_free(cert);
     return accepted;
+}
+
+static BOOL redirect(freerdp *instance)
+{
+    RdpShim *shim = (RdpShim *)instance->context;
+    if (shim->avd)
+        return TRUE;
+    rdpSettings *s = shim->context.settings;
+    const UINT32 flags = freerdp_settings_get_uint32(s, FreeRDP_RedirectionFlags);
+    const UINT32 required = LB_LOAD_BALANCE_INFO | LB_USERNAME | LB_PASSWORD |
+                            LB_PASSWORD_IS_PK_ENCRYPTED | LB_REDIRECTION_GUID | LB_TARGET_CERTIFICATE;
+    const UINT32 alternate_host = LB_TARGET_NET_ADDRESS | LB_TARGET_FQDN |
+                                  LB_TARGET_NETBIOS_NAME | LB_TARGET_NET_ADDRESSES;
+    /* With a routing token, FreeRDP reconnects to the same host and port.
+     * @compass session-discovery-and-auth */
+    if (!shim->direct_broker_verified || shim->direct_redirect || (flags & alternate_host) ||
+        (flags & required) != required ||
+        !freerdp_settings_get_pointer(s, FreeRDP_RedirectionTargetCertificate))
+        return FALSE;
+    shim->direct_redirect = TRUE;
+    return freerdp_settings_set_string(s, FreeRDP_Password, NULL) &&
+           freerdp_settings_set_bool(s, FreeRDP_NlaSecurity, FALSE) &&
+           freerdp_settings_set_bool(s, FreeRDP_ExtSecurity, FALSE);
 }
 
 static DWORD verify_changed_certificate_ex(freerdp *instance, const char *host, UINT16 port,
@@ -781,7 +818,7 @@ static BOOL configure_common(rdpSettings *s, const ConnectOptions *options)
         !freerdp_settings_set_bool(s, FreeRDP_AutoReconnectionEnabled, FALSE) ||
         !freerdp_settings_set_bool(s, FreeRDP_AsyncUpdate, FALSE) ||
         !freerdp_settings_set_bool(s, FreeRDP_SupportMultitransport, FALSE) ||
-        !freerdp_settings_set_bool(s, FreeRDP_SupportGraphicsPipeline, FALSE) ||
+        !freerdp_settings_set_bool(s, FreeRDP_SupportGraphicsPipeline, !options->gateway) ||
         !freerdp_settings_set_bool(s, FreeRDP_SupportDynamicChannels, TRUE) ||
         !freerdp_settings_set_bool(s, FreeRDP_RedirectClipboard, options->clipboard ? TRUE : FALSE) ||
         !freerdp_settings_set_bool(s, FreeRDP_UseRdpSecurityLayer, FALSE) ||
@@ -1022,6 +1059,7 @@ RdpShim *rdp_shim_connect(const ConnectOptions *options, ConnectResult *result,
     instance->LoadChannels = freerdp_client_load_channels;
     instance->PostConnect = post_connect;
     instance->PostDisconnect = post_disconnect;
+    instance->Redirect = redirect;
     instance->VerifyCertificateEx = verify_certificate_ex;
     instance->VerifyChangedCertificateEx = verify_changed_certificate_ex;
     instance->VerifyX509Certificate = verify_x509;

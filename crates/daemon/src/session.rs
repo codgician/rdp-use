@@ -1,7 +1,8 @@
 use std::{
     collections::HashMap,
-    io,
-    path::PathBuf,
+    fs::File,
+    io::{self, BufReader},
+    path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, RwLock, Weak,
         atomic::{AtomicBool, Ordering},
@@ -74,6 +75,7 @@ pub struct DaemonConfig {
     pub worker: WorkerConfig,
     pub recording_dir: PathBuf,
     pub vault_path: Option<PathBuf>,
+    pub rdp_credentials_file: Option<PathBuf>,
     /// Where the server certificates that a person confirmed are kept; `None` forgets
     /// them when the daemon stops.
     pub certificates_path: Option<PathBuf>,
@@ -91,12 +93,57 @@ impl Default for DaemonConfig {
             worker: WorkerConfig::default(),
             recording_dir: std::env::temp_dir().join("rdp-use-recordings"),
             vault_path: None,
+            rdp_credentials_file: None,
             certificates_path: None,
             recording: RecordingDetail::default(),
             auto_reconnect: true,
             recovery_backoffs: RECOVERY_BACKOFFS.to_vec(),
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DirectCredential {
+    target_id: CanonicalTarget,
+    user: String,
+    password: String,
+    domain: Option<String>,
+}
+
+fn read_direct_credential(
+    path: &Path,
+    target_id: &CanonicalTarget,
+    user: &str,
+) -> Result<DirectRdpAuth, DaemonError> {
+    let file = File::open(path).map_err(|_| DaemonError::DirectCredentialsFile)?;
+    let metadata = file.metadata().map_err(|_| DaemonError::DirectCredentialsFile)?;
+    if !metadata.is_file() {
+        return Err(DaemonError::DirectCredentialsFile);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(DaemonError::DirectCredentialsFile);
+        }
+    }
+    let entries: Vec<DirectCredential> = serde_json::from_reader(BufReader::new(file))
+        .map_err(|_| DaemonError::DirectCredentialsFile)?;
+    let mut matches = entries
+        .into_iter()
+        .filter(|entry| &entry.target_id == target_id && entry.user == user);
+    let entry = matches
+        .next()
+        .ok_or(DaemonError::DirectCredentialsRequired)?;
+    if matches.next().is_some() || entry.password.is_empty() {
+        return Err(DaemonError::DirectCredentialsFile);
+    }
+    Ok(DirectRdpAuth {
+        username: entry.user,
+        password: entry.password,
+        domain: entry.domain,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -228,6 +275,10 @@ pub enum DaemonError {
     },
     #[error("the server's certificate does not match tlsFingerprint")]
     CertificateMismatch,
+    #[error("ask the operator to configure Direct RDP credentials for this target and user")]
+    DirectCredentialsRequired,
+    #[error("the daemon's Direct RDP credentials file is unreadable, insecure, or invalid")]
+    DirectCredentialsFile,
     #[error("could not read or save the confirmed server certificates: {0}")]
     Certificates(io::Error),
     #[error("daemon session registry is unavailable")]
@@ -592,6 +643,9 @@ impl DaemonCore {
         mut request: OpenSessionRequest,
         caller: Caller,
     ) -> Result<SessionSummary, DaemonError> {
+        if caller == Caller::Agent && (request.direct_auth.is_some() || request.avd_auth.is_some()) {
+            return Err(DaemonError::Forbidden);
+        }
         if request.user.trim().is_empty() || request.user.len() > 256 {
             return Err(DaemonError::InvalidRequest("user must contain 1–256 bytes"));
         }
@@ -609,7 +663,7 @@ impl DaemonCore {
             ))?),
             None => None,
         };
-        let (pending_recovery, certificate) = {
+        let (pending_recovery, certificate, direct_auth) = {
             let mut target = lock(&handle)?;
             self.refresh_target(&handle, &mut target);
             if let Some(active) = &mut target.session {
@@ -637,7 +691,16 @@ impl DaemonCore {
             }
             let certificate =
                 self.expected_certificate(&request.target_id, tls_fingerprint.as_ref(), caller)?;
-            (target.take_recovery(), certificate)
+            let direct_auth = match request.direct_auth.take() {
+                None if request.target_id.provider() == TargetProvider::DirectRdp => self
+                    .config
+                    .rdp_credentials_file
+                    .as_deref()
+                    .map(|path| read_direct_credential(path, &request.target_id, &request.user))
+                    .transpose()?,
+                auth => auth,
+            };
+            (target.take_recovery(), certificate, direct_auth)
         };
         if let Some(task) = pending_recovery {
             task.cancel_and_drain();
@@ -692,7 +755,7 @@ impl DaemonCore {
             user: request.user.clone(),
             prefs,
             tls_fingerprint: tls_fingerprint.clone(),
-            direct_auth: request.direct_auth.clone(),
+            direct_auth: direct_auth.clone(),
             avd_auth: (!discover_avd).then(|| avd_auth.clone()).flatten(),
             discover_avd,
             allow_vault,
@@ -716,7 +779,7 @@ impl DaemonCore {
             prefs,
             ConnectAuth {
                 tls_fingerprint: certificate,
-                direct_auth: request.direct_auth,
+                direct_auth,
                 avd_auth,
             },
             token_vault,

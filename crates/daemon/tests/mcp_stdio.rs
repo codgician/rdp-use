@@ -284,6 +284,7 @@ async fn mcp_acts_as_the_agent_and_yields_to_a_person() {
     const TARGET: &str = "direct-rdp://127.0.0.1:3389";
     const PASSWORD: &str = "mcp-sign-in-password-c04e";
     const OPERATOR_TOKEN: &str = "operator-token-for-tests";
+    const AGENT_TOKEN: &str = "agent-token-for-tests";
 
     let scratch = std::env::temp_dir().join(format!("rdp-use-mcp-{}", uuid::Uuid::new_v4()));
     let state_dir = scratch.join("state");
@@ -294,14 +295,28 @@ async fn mcp_acts_as_the_agent_and_yields_to_a_person() {
         &DaemonStateFile {
             url: url.clone(),
             operator_token: OPERATOR_TOKEN.to_owned(),
-            agent_token: "agent-token-for-tests".to_owned(),
+            agent_token: AGENT_TOKEN.to_owned(),
             pid: std::process::id(),
         },
+    )
+    .unwrap();
+    let credentials = scratch.join("credentials.json");
+    let mut file = fs::OpenOptions::new();
+    file.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        file.mode(0o600);
+    }
+    serde_json::to_writer(
+        file.open(&credentials).unwrap(),
+        &json!([{"targetId": TARGET, "user": "alice", "password": PASSWORD, "domain": "CONTOSO"}]),
     )
     .unwrap();
     let mut daemon_cfg = DaemonConfig {
         recording: RecordingDetail::Full,
         recording_dir: scratch.join("recordings"),
+        rdp_credentials_file: Some(credentials),
         ..DaemonConfig::default()
     };
     daemon_cfg.worker.binary = mock_worker_bin();
@@ -312,7 +327,7 @@ async fn mcp_acts_as_the_agent_and_yields_to_a_person() {
         ServerConfig {
             token: Some(OPERATOR_TOKEN.to_owned()),
             agent: Some(AgentAccess {
-                token: "agent-token-for-tests".to_owned(),
+                token: AGENT_TOKEN.to_owned(),
                 targets: None,
             }),
             viewer_dir: None,
@@ -330,7 +345,8 @@ async fn mcp_acts_as_the_agent_and_yields_to_a_person() {
     })
     .await
     .unwrap();
-    let person = DaemonClient::new(url, OPERATOR_TOKEN.to_owned()).unwrap();
+    let person = DaemonClient::new(url.clone(), OPERATOR_TOKEN.to_owned()).unwrap();
+    let agent = DaemonClient::new(url, AGENT_TOKEN.to_owned()).unwrap();
     let (client_io, server_io) = tokio::io::duplex(4 * 1024 * 1024);
     let (server_read, server_write) = tokio::io::split(server_io);
     let mcp_task = tokio::spawn(run_mcp_loop(
@@ -360,7 +376,7 @@ async fn mcp_acts_as_the_agent_and_yields_to_a_person() {
         .cloned()
         .collect();
     let arguments = json!({
-        "targetId": TARGET, "user": "alice", "password": PASSWORD, "domain": "CONTOSO",
+        "targetId": TARGET, "user": "alice",
         "tlsFingerprint": format!("sha256:{}", "a".repeat(64)), "force": false,
         "width": 640, "height": 480, "clipboard": true, "reducedEffects": false
     });
@@ -373,17 +389,41 @@ async fn mcp_acts_as_the_agent_and_yields_to_a_person() {
             .collect::<BTreeSet<_>>(),
         declared
     );
-    let open = call_tool(&mut w, &mut r, 2, "session_open", arguments).await;
-    assert_eq!(tool_json(&open)["humanTakeover"], false);
-    let misplaced = call_tool(
+    for credentials in [
+        json!({"password": PASSWORD}),
+        json!({"directAuth": {"username": "alice", "password": PASSWORD}}),
+    ] {
+        let mut misplaced = arguments.clone();
+        misplaced
+            .as_object_mut()
+            .unwrap()
+            .extend(credentials.as_object().unwrap().clone());
+        let result = call_tool(&mut w, &mut r, 2, "session_open", misplaced).await;
+        assert_eq!(result["isError"], true);
+        assert!(!result.to_string().contains(PASSWORD));
+    }
+    let bypass = agent
+        .post_json(
+            "/sessions/open",
+            &json!({"targetId": TARGET, "user": "alice", "directAuth": {
+                "username": "alice", "password": PASSWORD
+            }}),
+        )
+        .await
+        .unwrap_err();
+    assert!(bypass.contains("FORBIDDEN"));
+    assert!(!bypass.contains(PASSWORD));
+    let unconfigured = call_tool(
         &mut w,
         &mut r,
         3,
         "session_open",
-        json!({"targetId": TARGET, "user": "alice", "domain": "CONTOSO"}),
+        json!({"targetId": TARGET, "user": "bob"}),
     )
     .await;
-    assert_eq!(misplaced["isError"], true, "a domain alone signs in nobody");
+    assert!(unconfigured.to_string().contains("DIRECT_RDP_AUTH_REQUIRED"));
+    let open = call_tool(&mut w, &mut r, 4, "session_open", arguments).await;
+    assert_eq!(tool_json(&open)["humanTakeover"], false);
 
     // The person takes over; the agent sees it and is told why its input is refused.
     let takeover = format!(
@@ -776,7 +816,7 @@ async fn the_agent_is_told_once_whenever_what_it_can_do_changes() {
         &mut r,
         1,
         "session_open",
-        json!({"targetId": TARGET, "user": "alice", "password": "p", "tlsFingerprint": "a".repeat(64)}),
+        json!({"targetId": TARGET, "user": "alice", "tlsFingerprint": "a".repeat(64)}),
     )
     .await;
     assert!(state_note(&opened).is_some_and(|note| note.contains("companion is not running")));
