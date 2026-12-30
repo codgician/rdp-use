@@ -1,7 +1,5 @@
 # GitHub-hosted runners
 
-Measured timings are samples, not guarantees.
-
 ## github-windows-runner-rdp
 
 A GitHub-hosted `windows-2025` runner accepts RDP connections from a Linux client

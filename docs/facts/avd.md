@@ -1,7 +1,5 @@
 # Azure Virtual Desktop
 
-Measured timings are samples, not guarantees.
-
 ## avd-arm-signed-launch
 
 The Azure Virtual Desktop ARM feed supplied signed native launch settings for an

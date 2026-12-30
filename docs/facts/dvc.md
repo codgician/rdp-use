@@ -1,7 +1,5 @@
 # Dynamic virtual channels
 
-Measured timings are samples, not guarantees.
-
 ## dvc-write-completion-cost
 
 Overlapped guest-to-host dynamic virtual channel (DVC) writes had material

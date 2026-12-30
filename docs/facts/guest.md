@@ -1,7 +1,5 @@
 # Windows guest
 
-Measured timings are samples, not guarantees.
-
 ## guest-edge-headed-cloudap-sso
 
 Headed guest Edge obtained silent CloudAP SSO while new headless mode remained on

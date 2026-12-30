@@ -1,7 +1,5 @@
 # macOS
 
-Measured timings are samples, not guarantees.
-
 ## macos-first-launch-assessment
 
 macOS can take seconds to start a newly built or installed program the first
