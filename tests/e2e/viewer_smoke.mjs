@@ -152,6 +152,7 @@ let daemonToken;
 let cdp;
 let page;
 let refusalExpected = false;
+let sessionClosing = false;
 
 function checkHealth() {
   interruption.signal.throwIfAborted();
@@ -161,6 +162,13 @@ function checkHealth() {
   if (refusal >= 0) {
     browserErrors.splice(refusal, 1);
     refusalExpected = false;
+  }
+  // The viewer lists terminals every few seconds, also while it does not yet know that the session closed.
+  const late = sessionClosing
+    ? browserErrors.findIndex((error) => error.includes('status of 404') && error.endsWith('/dvc')) : -1;
+  if (late >= 0) {
+    browserErrors.splice(late, 1);
+    sessionClosing = false;
   }
   if (browserErrors.length) throw new Error(`Unexpected browser errors:\n${browserErrors.join('\n')}`);
 }
@@ -523,6 +531,7 @@ try {
   await waitFor('the full recording notice', () => evaluate(() =>
     document.querySelector('[data-testid="session-list"]')?.textContent.includes('recording everything')));
   await auditBothThemes('sessions-panel');
+  sessionClosing = true;
   await click('[data-testid="session-list"] button', 'Close session');
   // Closing the desktop tab can switch Dockview away from Sessions.
   await waitFor('the desktop to return to onboarding', () => evaluate(() =>
