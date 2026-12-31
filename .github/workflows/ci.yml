@@ -143,6 +143,16 @@ jobs:
       - uses: DeterminateSystems/magic-nix-cache-action@v13
       - name: Build full rdp-use package (Viewer + FreeRDP worker + desktop shell)
         run: nix build --no-link --print-out-paths
-      - name: Sign in to a GNOME desktop over RDP in a NixOS VM
-        if: runner.os == 'Linux'
-        run: nix build --no-link --print-build-logs .#checks.x86_64-linux.gnome-remote-login
+
+  gnome-login:
+    name: Sign in to a GNOME desktop over RDP in a NixOS VM
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: DeterminateSystems/nix-installer-action@v17
+      - name: Free runner space for the virtual machine
+        run: sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache/CodeQL
+      - run: nix build --no-link --print-build-logs .#checks.x86_64-linux.gnome-remote-login

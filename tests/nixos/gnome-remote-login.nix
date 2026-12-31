@@ -35,7 +35,7 @@ let
     import subprocess
     import time
 
-    from PIL import Image, ImageColor
+    from PIL import Image, ImageChops, ImageColor
 
     background = ImageColor.getrgb("${background}")
     credentials = json.loads(pathlib.Path("${state}/credentials.json").read_text())[0]
@@ -71,6 +71,20 @@ let
             frame.save("${state}/last-frame.png")
             raise AssertionError(what)
 
+        def wait_until_still():
+            """The login screen animates, and ignores keys until it is done."""
+            deadline = time.monotonic() + 60
+            _, before = observe()
+            while time.monotonic() < deadline:
+                time.sleep(2)
+                _, frame = observe()
+                box = ImageChops.difference(before, frame).point(lambda value: 255 * (value > 24)).getbbox()
+                # A blinking text cursor may remain.
+                if box is None or box[2] - box[0] < 8:
+                    return
+                before = frame
+            raise AssertionError("the login screen did not come to rest")
+
         def send(*actions):
             observation, _ = observe()
             result = call("desktop_input", observationId=observation["observationId"],
@@ -94,12 +108,13 @@ let
 
             # The broker itself supplies no desktop. A nonblank frame must come from the redirected greeter.
             greeter = wait_for("the GNOME greeter did not render",
-                               lambda frame: frame.getcolors(8) is None, 20)
-            time.sleep(3)
-            send({"type": "key", "key": "Enter"}, {"type": "wait", "ms": 3000})
+                               lambda frame: frame.getcolors(8) is None, 180)
+            wait_until_still()
+            send({"type": "key", "key": "Enter"}, {"type": "wait", "ms": 1000})
+            wait_until_still()
             send({"type": "type_secret", "name": "login"}, {"type": "key", "key": "Enter"})
 
-            desktop = wait_for("the guest user's desktop did not appear after the login", shows_desktop, 60)
+            desktop = wait_for("the guest user's desktop did not appear after the login", shows_desktop, 180)
             time.sleep(5)
             later, frame = observe()
             assert shows_desktop(frame)
@@ -133,6 +148,7 @@ in
     };
     services.gnome.gnome-remote-desktop.enable = true;
     services.gnome.gnome-initial-setup.enable = false;
+    services.gnome.core-apps.enable = false;
     environment.gnome.excludePackages = [ pkgs.gnome-tour ];
     users.users.alice.isNormalUser = true;
     security.polkit.extraConfig = ''
@@ -168,7 +184,7 @@ in
     machine.wait_for_unit("display-manager.service")
     machine.succeed("${configure}/bin/configure-gnome-remote-login-test")
     machine.succeed("systemctl start gnome-remote-desktop.service")
-    machine.wait_for_open_port(3389, addr="127.0.0.1", timeout=timedelta(seconds=20))
+    machine.wait_for_open_port(3389, addr="127.0.0.1", timeout=timedelta(seconds=120))
     machine.succeed("systemctl start rdp-use-gnome-test.service")
     machine.wait_for_file("${state}/daemon.json")
     status, output = machine.execute("${python}/bin/python3 ${probe} 2>&1")
