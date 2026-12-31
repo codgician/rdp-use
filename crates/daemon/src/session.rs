@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::File,
     io::{self, BufReader},
     path::{Path, PathBuf},
@@ -109,15 +109,19 @@ struct DirectCredential {
     user: String,
     password: String,
     domain: Option<String>,
+    #[serde(default)]
+    secrets: BTreeMap<String, String>,
 }
 
 fn read_direct_credential(
     path: &Path,
     target_id: &CanonicalTarget,
     user: &str,
-) -> Result<DirectRdpAuth, DaemonError> {
+) -> Result<DirectCredential, DaemonError> {
     let file = File::open(path).map_err(|_| DaemonError::DirectCredentialsFile)?;
-    let metadata = file.metadata().map_err(|_| DaemonError::DirectCredentialsFile)?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| DaemonError::DirectCredentialsFile)?;
     if !metadata.is_file() {
         return Err(DaemonError::DirectCredentialsFile);
     }
@@ -136,14 +140,38 @@ fn read_direct_credential(
     let entry = matches
         .next()
         .ok_or(DaemonError::DirectCredentialsRequired)?;
-    if matches.next().is_some() || entry.password.is_empty() {
+    if matches.next().is_some()
+        || entry.password.is_empty()
+        || entry.secrets.values().any(String::is_empty)
+    {
         return Err(DaemonError::DirectCredentialsFile);
     }
-    Ok(DirectRdpAuth {
-        username: entry.user,
-        password: entry.password,
-        domain: entry.domain,
-    })
+    Ok(entry)
+}
+
+/// The actions as the worker gets them: with the text of each named secret.
+fn with_secrets(
+    actions: &[InputAction],
+    path: Option<&Path>,
+    target_id: &CanonicalTarget,
+    user: &str,
+) -> Result<Vec<InputAction>, DaemonError> {
+    let secrets = match path {
+        Some(path) => read_direct_credential(path, target_id, user)?.secrets,
+        None => BTreeMap::new(),
+    };
+    actions
+        .iter()
+        .map(|action| match action {
+            InputAction::TypeSecret { name } => match secrets.get(name) {
+                Some(text) => Ok(InputAction::Type { text: text.clone() }),
+                None => Err(DaemonError::SecretRequired {
+                    configured: secrets.keys().cloned().collect(),
+                }),
+            },
+            action => Ok(action.clone()),
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -279,6 +307,10 @@ pub enum DaemonError {
     DirectCredentialsRequired,
     #[error("the daemon's Direct RDP credentials file is unreadable, insecure, or invalid")]
     DirectCredentialsFile,
+    #[error(
+        "the operator has not configured a secret with this name for this target and user; configured names: {configured:?}"
+    )]
+    SecretRequired { configured: Vec<String> },
     #[error("could not read or save the confirmed server certificates: {0}")]
     Certificates(io::Error),
     #[error("daemon session registry is unavailable")]
@@ -643,7 +675,8 @@ impl DaemonCore {
         mut request: OpenSessionRequest,
         caller: Caller,
     ) -> Result<SessionSummary, DaemonError> {
-        if caller == Caller::Agent && (request.direct_auth.is_some() || request.avd_auth.is_some()) {
+        if caller == Caller::Agent && (request.direct_auth.is_some() || request.avd_auth.is_some())
+        {
             return Err(DaemonError::Forbidden);
         }
         if request.user.trim().is_empty() || request.user.len() > 256 {
@@ -697,7 +730,12 @@ impl DaemonCore {
                     .rdp_credentials_file
                     .as_deref()
                     .map(|path| read_direct_credential(path, &request.target_id, &request.user))
-                    .transpose()?,
+                    .transpose()?
+                    .map(|entry| DirectRdpAuth {
+                        username: entry.user,
+                        password: entry.password,
+                        domain: entry.domain,
+                    }),
                 auth => auth,
             };
             (target.take_recovery(), certificate, direct_auth)
@@ -976,7 +1014,7 @@ impl DaemonCore {
         let runtime = self.recovery_runtime();
         let (result, disconnected) = {
             let session = target.active()?;
-            session.send_input(caller, request)
+            session.send_input(caller, request, self.config.rdp_credentials_file.as_deref())
         };
         if let Some(cause) = disconnected {
             handle_disconnect_with_runtime(&handle, &mut target, cause, &runtime);
@@ -1681,6 +1719,7 @@ impl Session {
         &mut self,
         caller: Caller,
         request: DesktopInputRequest,
+        credentials_file: Option<&Path>,
     ) -> (
         Result<DesktopInputResponse, DaemonError>,
         Option<DisconnectCause>,
@@ -1693,7 +1732,26 @@ impl Session {
             return (Err(self.unavailable_error()), None);
         }
         let path = InputPath::RdpClient;
-        if let Err(error) = validate_actions(&request.actions) {
+        // `request.actions` is what gets recorded, so secrets go only into this copy.
+        let secret_actions = if request
+            .actions
+            .iter()
+            .any(|action| matches!(action, InputAction::TypeSecret { .. }))
+        {
+            match with_secrets(
+                &request.actions,
+                credentials_file,
+                &self.summary.target_id,
+                &self.summary.user,
+            ) {
+                Ok(actions) => Some(actions),
+                Err(error) => return (Err(error), None),
+            }
+        } else {
+            None
+        };
+        if let Err(error) = validate_actions(secret_actions.as_deref().unwrap_or(&request.actions))
+        {
             return (Err(error), None);
         }
         if !self.observations.owns(caller, &request.observation_id) {
@@ -1750,7 +1808,7 @@ impl Session {
             return (Err(self.unavailable_error()), None);
         };
         let mut disconnect_cause = None;
-        let outcome = match worker.send_input(request.actions) {
+        let outcome = match worker.send_input(secret_actions.unwrap_or(request.actions)) {
             Ok(InputDelivery::HandedOff) => BatchOutcome::Completed,
             Ok(InputDelivery::Queued)
             | Err(WorkerError::Rejected(WorkerErrorCode::InputLogFailed, _)) => {
@@ -1979,9 +2037,12 @@ impl Session {
                 ..Default::default()
             }));
         }
-        let typed = actions
-            .iter()
-            .any(|action| matches!(action, InputAction::Type { .. }));
+        let typed = actions.iter().any(|action| {
+            matches!(
+                action,
+                InputAction::Type { .. } | InputAction::TypeSecret { .. }
+            )
+        });
         Ok(if typed {
             TrajectoryCapture::Withheld
         } else {

@@ -736,8 +736,7 @@ static BOOL redirect(freerdp *instance)
                                   LB_TARGET_NETBIOS_NAME | LB_TARGET_NET_ADDRESSES;
     /* With a routing token, FreeRDP reconnects to the same host and port.
      * @compass session-discovery-and-auth */
-    if (!shim->direct_broker_verified || shim->direct_redirect || (flags & alternate_host) ||
-        (flags & required) != required ||
+    if (!shim->direct_broker_verified || (flags & alternate_host) || (flags & required) != required ||
         !freerdp_settings_get_pointer(s, FreeRDP_RedirectionTargetCertificate))
         return FALSE;
     shim->direct_redirect = TRUE;

@@ -15,7 +15,7 @@ baseline is no longer usable, it returns a full frame with `baselineReset: true`
 An optional bounded `settleMs` waits for paint quiet, not application readiness.
 
 `desktop_input` validates a bounded batch of `click`, `double_click`, `drag`,
-`scroll`, `key`, `type`, and `wait` actions before delivering any of them. The
+`scroll`, `key`, `type`, `type_secret`, and `wait` actions before delivering any of them. The
 batch requires a current observation and is rejected if its session generation
 or desktop geometry is stale. Coordinates are physical pixels relative to the
 full desktop's top-left, not the crop or scaled viewer. Actions run in order
@@ -24,6 +24,14 @@ and stop at the first incomplete action. Known per-action results are `done`,
 finish, `stopped` when it stops at a known point, or `unknown` when delivery
 cannot be established. Effects may be partial; observe again rather than
 blindly replaying the batch.
+
+`type_secret` types a secret that the operator put under that `name` in the
+[credentials file](session-and-transport.md#session-discovery-and-auth) for the
+session's target and user. The caller gives only the name. The value appears in
+no tool result, log, or recording, not even a full one; an unknown name is
+refused with `SECRET_REQUIRED` and the names that exist. The secret goes to
+whatever has the focus in the guest, as any typed text does, so a screenshot
+shows it if that is not a password field, and an agent that wants to read it can.
 
 Every `desktop_input` batch executes exclusively over the transport's native client-side input path (`rdp_client` in Phase 1). There is no guest-companion `SendInput` path or fallback switch; the companion focuses strictly on read-only desktop/window/UIA sensing and headless structured primitives (commands, ConPTY terminals, and files) to close the observability and automation gaps that native RDP input cannot cover. Transport-native delivery confirms only handoff to the RDP client, not guest receipt, focus, IME state, application consumption, or task success; callers must re-observe or query companion state to verify outcomes. There is no dedicated UAC auto-approval API, and automation clients must not approve UAC elevation without explicit operator authorization.
 

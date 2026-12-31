@@ -697,6 +697,8 @@ impl Connection {
                         return Err(INVALID_INPUT);
                     }
                 }
+                // Only the daemon can read secrets; it sends their text.
+                InputAction::TypeSecret { .. } => return Err(INVALID_INPUT),
                 _ => (),
             }
         }
@@ -759,6 +761,7 @@ impl Connection {
                     self.connected(unsafe { rdp_shim_send_unicode(self.shim, unit) })?;
                 }
             }
+            InputAction::TypeSecret { .. } => unreachable!("every action was validated"),
             InputAction::Wait { ms } => {
                 thread::sleep(Duration::from_millis(ms));
                 self.check_connected()?;

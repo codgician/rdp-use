@@ -521,7 +521,9 @@ async fn dispatch_tool(client: &DaemonClient, name: &str, args: Value) -> Value 
                 .iter()
                 .any(|name| args.get(name).is_some())
             {
-                return tool_error("session_open does not accept credentials; ask the operator to configure them in the daemon");
+                return tool_error(
+                    "session_open does not accept credentials; ask the operator to configure them in the daemon",
+                );
             }
             match client.post_json("/sessions/open", &args).await {
                 Ok(v) => tool_text(&v),
@@ -818,7 +820,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "desktop_input",
-            "description": "Send an ordered batch of desktop input actions (click, double_click, drag, scroll, key, type, wait) bound to the latest observationId and session generation.",
+            "description": "Send an ordered batch of desktop input actions (click, double_click, drag, scroll, key, type, type_secret, wait) bound to the latest observationId and session generation. To enter a password, focus its field and send {\"type\": \"type_secret\", \"name\": NAME}: the daemon types the secret that the operator configured under that name, and you never see it. Never ask for a password.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

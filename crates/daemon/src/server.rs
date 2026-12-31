@@ -1290,6 +1290,7 @@ impl IntoResponse for DaemonError {
             CertificateUnconfirmed { .. } => (StatusCode::CONFLICT, "CERTIFICATE_UNCONFIRMED"),
             CertificateMismatch => (StatusCode::CONFLICT, "CERTIFICATE_MISMATCH"),
             DirectCredentialsRequired => (StatusCode::CONFLICT, "DIRECT_RDP_AUTH_REQUIRED"),
+            SecretRequired { .. } => (StatusCode::CONFLICT, "SECRET_REQUIRED"),
             DirectCredentialsFile => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "DIRECT_RDP_CREDENTIALS_FILE",

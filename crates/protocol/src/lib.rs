@@ -161,6 +161,10 @@ pub enum InputAction {
     Type {
         text: String,
     },
+    /// Types the secret of this name from the operator's credentials file.
+    TypeSecret {
+        name: String,
+    },
     Wait {
         #[ts(type = "number")]
         ms: u64,

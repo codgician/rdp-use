@@ -22,8 +22,9 @@ not add compatibility layers or migrations for earlier versions.
 - [x] The operator chooses how much recordings keep. Development runs keep
       everything on this machine, and recordings stay readable after a daemon
       restart.
-- [x] An agent opens a `direct-rdp` session with a password and a pinned
-      certificate, using only the arguments that `tools/list` declares.
+- [x] An agent opens a `direct-rdp` session with a pinned certificate and the
+      credentials that the operator gave the daemon, using only the arguments
+      that `tools/list` declares. No tool takes a password.
 - [ ] No tool reports success for something it did not do. `port_forward_open` is
       withdrawn until it really listens on the host.
 - [ ] CI connects the FreeRDP worker to a real RDP server and covers sign-in, a

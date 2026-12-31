@@ -283,6 +283,7 @@ fn tool_json(result: &Value) -> Value {
 async fn mcp_acts_as_the_agent_and_yields_to_a_person() {
     const TARGET: &str = "direct-rdp://127.0.0.1:3389";
     const PASSWORD: &str = "mcp-sign-in-password-c04e";
+    const SECRET: &str = "mcp-login-screen-secret-91b7";
     const OPERATOR_TOKEN: &str = "operator-token-for-tests";
     const AGENT_TOKEN: &str = "agent-token-for-tests";
 
@@ -310,9 +311,13 @@ async fn mcp_acts_as_the_agent_and_yields_to_a_person() {
     }
     serde_json::to_writer(
         file.open(&credentials).unwrap(),
-        &json!([{"targetId": TARGET, "user": "alice", "password": PASSWORD, "domain": "CONTOSO"}]),
+        &json!([{
+            "targetId": TARGET, "user": "alice", "password": PASSWORD, "domain": "CONTOSO",
+            "secrets": {"login": SECRET}
+        }]),
     )
     .unwrap();
+    let guest_input = scratch.join("guest-input.jsonl");
     let mut daemon_cfg = DaemonConfig {
         recording: RecordingDetail::Full,
         recording_dir: scratch.join("recordings"),
@@ -320,7 +325,12 @@ async fn mcp_acts_as_the_agent_and_yields_to_a_person() {
         ..DaemonConfig::default()
     };
     daemon_cfg.worker.binary = mock_worker_bin();
-    daemon_cfg.worker.args = vec!["--backend".into(), "mock".into()];
+    daemon_cfg.worker.args = vec![
+        "--backend".into(),
+        "mock".into(),
+        "--input-log".into(),
+        guest_input.clone().into(),
+    ];
     let server_handle = tokio::spawn(serve(
         listener,
         Arc::new(DaemonCore::new(daemon_cfg)),
@@ -421,7 +431,11 @@ async fn mcp_acts_as_the_agent_and_yields_to_a_person() {
         json!({"targetId": TARGET, "user": "bob"}),
     )
     .await;
-    assert!(unconfigured.to_string().contains("DIRECT_RDP_AUTH_REQUIRED"));
+    assert!(
+        unconfigured
+            .to_string()
+            .contains("DIRECT_RDP_AUTH_REQUIRED")
+    );
     let open = call_tool(&mut w, &mut r, 4, "session_open", arguments).await;
     assert_eq!(tool_json(&open)["humanTakeover"], false);
 
@@ -487,8 +501,27 @@ async fn mcp_acts_as_the_agent_and_yields_to_a_person() {
         .post_json(&takeover, &json!({ "active": false }))
         .await
         .unwrap();
-    let delivered = call_tool(&mut w, &mut r, 12, "desktop_input", input).await;
+    let delivered = call_tool(&mut w, &mut r, 12, "desktop_input", input.clone()).await;
     assert_eq!(tool_json(&delivered)["outcome"], "completed");
+
+    // A secret reaches the guest by its name; the agent sees neither its text nor its length.
+    let mut secret_input = input;
+    secret_input["actions"] = json!([{"type": "type_secret", "name": "other"}]);
+    let unknown = call_tool(&mut w, &mut r, 18, "desktop_input", secret_input.clone()).await;
+    let refusal = unknown["content"][0]["text"].as_str().unwrap();
+    assert!(
+        unknown["isError"] == true
+            && refusal.contains("SECRET_REQUIRED")
+            && refusal.contains("login"),
+        "{unknown}"
+    );
+    secret_input["actions"] = json!([
+        {"type": "type_secret", "name": "login"}, {"type": "key", "key": "Enter"}
+    ]);
+    let typed = call_tool(&mut w, &mut r, 19, "desktop_input", secret_input).await;
+    assert_eq!(tool_json(&typed)["outcome"], "completed");
+    assert!(!unknown.to_string().contains(SECRET) && !typed.to_string().contains(SECRET));
+    assert!(fs::read_to_string(&guest_input).unwrap().contains(SECRET));
 
     // The agent has the operator's authority: only the missing sign-in stops this.
     let box_power = json!({
@@ -555,7 +588,9 @@ async fn mcp_acts_as_the_agent_and_yields_to_a_person() {
         .join("recordings")
         .join(recording_id.as_str().unwrap())
         .join("events.jsonl");
-    assert!(!fs::read_to_string(log).unwrap().contains(PASSWORD));
+    let log = fs::read_to_string(log).unwrap();
+    assert!(log.contains(r#"{"type":"type_secret","name":"login"}"#));
+    assert!(!log.contains(PASSWORD) && !log.contains(SECRET));
 
     drop(w);
     drop(r);

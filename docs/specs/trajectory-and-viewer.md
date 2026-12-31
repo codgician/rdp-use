@@ -12,7 +12,7 @@ The operator chooses how much a recording keeps when starting the daemon, with `
 | Commands, terminal input, and their output | No | Yes |
 | UI Automation snapshots | No | Yes |
 
-Content a recording does not keep is marked as withheld; it is dropped before it is written, not redacted later. No setting keeps sign-in credentials, tokens, the values of a command's environment variables, or file contents. A password typed into the guest desktop or a terminal is input, so a full recording keeps it. `session_list` reports the setting for each session, and the viewer marks sessions that are fully recorded.
+Content a recording does not keep is marked as withheld; it is dropped before it is written, not redacted later. No setting keeps sign-in credentials, tokens, the values of a command's environment variables, or file contents. A password typed into the guest desktop or a terminal is input, so a full recording keeps it; of a `type_secret` it keeps only the name. `session_list` reports the setting for each session, and the viewer marks sessions that are fully recorded.
 
 Recordings stay on this machine, readable only by the user who runs the daemon, in `recordings` under the state directory unless `--recording-dir` or `RDP_USE_RECORDING_DIR` names another place. They remain readable after the daemon restarts or crashes: `recording_list` lists them, `recording_read` pages through events, and `recording_frame` returns the screenshot behind an event's `frameRef`. An unchanged screen is stored once and referenced again. The daemon never deletes recordings.
 
