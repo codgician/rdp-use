@@ -1,8 +1,9 @@
 # Goals
 
 `rdp-use` should be fully usable by both sides: an AI agent works on a real
-Windows desktop through MCP, and a person watches, takes over, and reviews
-afterwards what happened.
+desktop through MCP, and a person watches, takes over, and reviews afterwards
+what happened. The GNOME desktop of the owner's Linux machine comes first and
+Windows machines follow; most features are still designed for Windows.
 
 The usual session is an agent working while a person watches.
 
@@ -13,7 +14,7 @@ Windows guest.
 Until the first release, change interfaces, formats, and stored data freely. Do
 not add compatibility layers or migrations for earlier versions.
 
-## Active — An AI agent safely operates a real Windows desktop
+## Active — An AI agent safely operates a real desktop, GNOME first and then Windows
 
 - [x] An agent has full control by default, and the daemon can tell its actions
       from a person's. While a person has taken over, the agent can see that, and
@@ -25,6 +26,10 @@ not add compatibility layers or migrations for earlier versions.
 - [x] An agent opens a `direct-rdp` session with a pinned certificate and the
       credentials that the operator gave the daemon, using only the arguments
       that `tools/list` declares. No tool takes a password.
+- [ ] On a real Linux machine with GNOME, not a test VM, an agent signs in through
+      Remote Login, opens an application, and types and saves a text through
+      `desktop_input`. The saved file is read back on that machine, and no
+      password appears in the agent's tool calls or results.
 - [ ] No tool reports success for something it did not do. `port_forward_open` is
       withdrawn until it really listens on the host.
 - [ ] CI connects the FreeRDP worker to a real RDP server and covers sign-in, a
