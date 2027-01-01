@@ -27,11 +27,12 @@ blindly replaying the batch.
 
 `type_secret` types a secret that the operator put under that `name` in the
 [credentials file](session-and-transport.md#session-discovery-and-auth) for the
-session's target and user. The caller gives only the name. The value appears in
-no tool result, log, or recording, not even a full one; an unknown name is
+session's target and user. The caller gives only the name. Results, logs, and
+recorded events contain the name and never the value; an unknown name is
 refused with `SECRET_REQUIRED` and the names that exist. The secret goes to
 whatever has the focus in the guest, as any typed text does, so a screenshot
-shows it if that is not a password field, and an agent that wants to read it can.
+shows it if that is not a password field, also in a full recording, and an agent
+that wants to read it can.
 
 Every `desktop_input` batch executes exclusively over the transport's native client-side input path (`rdp_client` in Phase 1). There is no guest-companion `SendInput` path or fallback switch; the companion focuses strictly on read-only desktop/window/UIA sensing and headless structured primitives (commands, ConPTY terminals, and files) to close the observability and automation gaps that native RDP input cannot cover. Transport-native delivery confirms only handoff to the RDP client, not guest receipt, focus, IME state, application consumption, or task success; callers must re-observe or query companion state to verify outcomes. There is no dedicated UAC auto-approval API, and automation clients must not approve UAC elevation without explicit operator authorization.
 
