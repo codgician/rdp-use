@@ -8,14 +8,14 @@ use std::{
 };
 
 use rdp_use_daemon::{
-    Caller, DaemonConfig, DaemonCore,
+    Caller, DaemonConfig, DaemonCore, DaemonError, OpenSessionRequest,
     mcp::{
         ClientConfig, DaemonClient, DaemonStateFile, read_daemon_state, run_mcp_loop,
         write_daemon_state,
     },
     server::{AgentAccess, ServerConfig, serve},
 };
-use rdp_use_protocol::RecordingDetail;
+use rdp_use_protocol::{RecordingDetail, SessionSummary, ipc::DirectRdpAuth};
 use serde_json::{Value, json};
 use tokio::{io::BufReader, net::TcpListener};
 
@@ -945,6 +945,76 @@ async fn only_a_person_can_confirm_a_server_certificate() {
     assert!(refused.contains("CERTIFICATE_STORE_ERROR"), "{refused}");
     server.abort();
     fs::remove_dir_all(scratch).unwrap();
+}
+
+/// A person opened a session with one fingerprint, then the operator put `second` into the
+/// credentials file. Returns what the agent gets when it replaces the session while the
+/// server presents `presented`.
+fn replace_after_the_file_changed(
+    first: &str,
+    second: &str,
+    presented: &str,
+) -> Result<SessionSummary, DaemonError> {
+    const TARGET: &str = "direct-rdp://127.0.0.1:3389";
+    let scratch = std::env::temp_dir().join(format!("rdp-use-cert-{}", uuid::Uuid::new_v4()));
+    let credentials = write_credentials(
+        &scratch,
+        json!([{
+            "targetId": TARGET, "user": "alice", "password": "test-password", "tlsFingerprint": second
+        }]),
+    );
+    let certificate = scratch.join("presented-certificate");
+    fs::write(&certificate, first).unwrap();
+    let mut config = DaemonConfig {
+        recording_dir: scratch.join("recordings"),
+        rdp_credentials_file: Some(credentials),
+        ..DaemonConfig::default()
+    };
+    config.worker.binary = mock_worker_bin();
+    config.worker.args = vec![
+        "--backend".into(),
+        "mock".into(),
+        "--certificate-file".into(),
+        certificate.clone().into(),
+    ];
+    let core = DaemonCore::new(config);
+
+    let mut open = OpenSessionRequest::new(TARGET.parse().unwrap(), "alice".to_owned());
+    open.tls_fingerprint = Some(first.to_owned());
+    open.direct_auth = Some(DirectRdpAuth {
+        username: "alice".to_owned(),
+        password: "typed-in-the-viewer".to_owned(),
+        domain: None,
+    });
+    core.open_session(open).unwrap();
+
+    fs::write(&certificate, presented).unwrap();
+    let mut replace = OpenSessionRequest::new(TARGET.parse().unwrap(), "alice".to_owned());
+    replace.force = true;
+    let result = core.open_session_as(replace, Caller::Agent);
+    drop(core);
+    let _ = fs::remove_dir_all(&scratch);
+    result
+}
+
+#[test]
+fn a_password_from_the_file_does_not_go_to_the_server_of_an_earlier_session() {
+    let (first, second) = ("a1".repeat(32), "c3".repeat(32));
+    let result = replace_after_the_file_changed(&first, &second, &first);
+    assert!(
+        matches!(result, Err(DaemonError::CertificateMismatch)),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_new_fingerprint_in_the_file_works_at_the_first_attempt() {
+    let (first, second) = ("a1".repeat(32), "c3".repeat(32));
+    let result = replace_after_the_file_changed(&first, &second, &second);
+    assert!(
+        matches!(&result, Ok(session) if session.generation == 2),
+        "{result:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

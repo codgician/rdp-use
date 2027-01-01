@@ -715,6 +715,7 @@ impl DaemonCore {
             None => None,
         };
         let (pending_recovery, named, certificate, direct_auth) = {
+            let mut inherited = None;
             let mut target = lock(&handle)?;
             self.refresh_target(&handle, &mut target);
             if let Some(active) = &mut target.session {
@@ -728,9 +729,7 @@ impl DaemonCore {
                     {
                         return Err(DaemonError::PreferenceConflict);
                     }
-                    if !tls_fingerprint.as_ref().is_some_and(|given| given.vouched) {
-                        tls_fingerprint = earlier.cloned();
-                    }
+                    inherited = earlier.cloned();
                     if active.worker.is_some() && !request.force {
                         return Ok(active.summary.clone());
                     }
@@ -765,6 +764,11 @@ impl DaemonCore {
                 }
                 auth => auth,
             };
+            // The operator may have changed the file since the earlier session was opened.
+            if configured.is_none() && !tls_fingerprint.as_ref().is_some_and(|given| given.vouched)
+            {
+                tls_fingerprint = inherited.or(tls_fingerprint);
+            }
             let named = expected_certificate(tls_fingerprint.clone(), configured)?;
             let confirmed = self
                 .certificates
