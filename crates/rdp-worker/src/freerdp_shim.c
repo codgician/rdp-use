@@ -819,6 +819,8 @@ static BOOL configure_common(rdpSettings *s, const ConnectOptions *options)
         !freerdp_settings_set_bool(s, FreeRDP_SupportMultitransport, FALSE) ||
         !freerdp_settings_set_bool(s, FreeRDP_SupportGraphicsPipeline, !options->gateway) ||
         !freerdp_settings_set_bool(s, FreeRDP_SupportDynamicChannels, TRUE) ||
+        /* @compass freerdp-dynamic-channels-thread */
+        !freerdp_settings_set_bool(s, FreeRDP_SynchronousDynamicChannels, !options->gateway) ||
         !freerdp_settings_set_bool(s, FreeRDP_RedirectClipboard, options->clipboard ? TRUE : FALSE) ||
         !freerdp_settings_set_bool(s, FreeRDP_UseRdpSecurityLayer, FALSE) ||
         !freerdp_settings_set_bool(s, FreeRDP_RdpSecurity, FALSE))

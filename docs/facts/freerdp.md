@@ -51,6 +51,17 @@ it needs only a plain `rdpContext`.
 - Context: 2026-12-27; FreeRDP 3.34.2 from nixpkgs on macOS 27.4 arm64, connecting with NLA to an IronRDP server that offers `ainput`.
 - Evidence: The worker aborted in `winpr_int_assert` under that helper right after sign-in, on every attempt. [`client/common/client.c`](https://github.com/FreeRDP/FreeRDP/blob/3.34.2/client/common/client.c) checks the context size and entry points. With only geometry and video forwarded, the same server delivered frames and received mouse, Unicode, and key input.
 
+## freerdp-dynamic-channels-thread
+
+Unless `FreeRDP_SynchronousDynamicChannels` is set, FreeRDP handles dynamic
+channels in a thread of its own. With the graphics pipeline on, that thread draws
+into the GDI framebuffer and frees it when the desktop changes its size, so a
+lock around `freerdp_check_event_handles` does not protect a reader of the
+framebuffer.
+
+- Context: 2027-01-01; FreeRDP 3.34.2 from nixpkgs on Linux x86_64.
+- Evidence: [`channels/drdynvc/client/drdynvc_main.c`](https://github.com/FreeRDP/FreeRDP/blob/3.34.2/channels/drdynvc/client/drdynvc_main.c) starts the thread when the setting is off. With `gdi_ResetGraphics` called from a second thread while the worker copied screenshots, AddressSanitizer reported a heap use after free, and the program crashed in three of three runs without it.
+
 ## freerdp-rdpdr-release-drive-loading
 
 FreeRDP 3 required `instance->LoadChannels = freerdp_client_load_channels` and
