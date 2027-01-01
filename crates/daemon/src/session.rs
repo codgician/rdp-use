@@ -385,7 +385,6 @@ struct ReconnectProfile {
     direct_auth: Option<DirectRdpAuth>,
     avd_auth: Option<AvdConnectAuth>,
     discover_avd: bool,
-    allow_vault: bool,
 }
 
 struct RecoveryRuntime {
@@ -785,9 +784,7 @@ impl DaemonCore {
         {
             auth.username = Some(request.user.clone());
         }
-        // Agents may use vault credentials only with a daemon-resolved connection.
-        let allow_vault = is_avd && (discover_avd || caller == Caller::LocalOperator);
-        let token_vault = allow_vault.then_some(self.vault.as_ref());
+        let token_vault = is_avd.then_some(self.vault.as_ref());
         let reconnect_profile = ReconnectProfile {
             target_id: request.target_id.clone(),
             user: request.user.clone(),
@@ -796,7 +793,6 @@ impl DaemonCore {
             direct_auth: direct_auth.clone(),
             avd_auth: (!discover_avd).then(|| avd_auth.clone()).flatten(),
             discover_avd,
-            allow_vault,
         };
         target.generation += 1;
         let generation = target.generation;
@@ -1384,7 +1380,7 @@ fn run_recovery_loop(
                 }
             },
         };
-        let token_vault = (is_avd && profile.allow_vault).then_some(runtime.vault.as_ref());
+        let token_vault = is_avd.then_some(runtime.vault.as_ref());
         let on_end = make_on_end(
             Arc::downgrade(&handle),
             next_generation,
