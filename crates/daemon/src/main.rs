@@ -36,7 +36,7 @@ Usage:
   rdp-use eval diff BASELINE_JSON CANDIDATE_JSON
 
 Trust lists the server certificates waiting for a person, or asks you to confirm the one from CANONICAL_TARGET.
-For Direct RDP automation, give the daemon an operator-only credentials file, never a password on the command line or in MCP.
+For Direct RDP automation, name an operator-only credentials file with --rdp-credentials-file or RDP_USE_RDP_CREDENTIALS_FILE, never a password on the command line or in MCP.
 A full recording keeps screenshots, typed text, clipboard, commands, and their output on this machine; the default keeps metadata only.
 Auth login and status default to --scope all; auth import defaults to --scope rdp.
 Eval run exits non-zero when the scenario fails or, with --baseline, regresses; eval diff exits non-zero on regressions.";
@@ -84,6 +84,9 @@ async fn run_daemon(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::
             .map(PathBuf::from)
             .or_else(|| Some(state_dir.join("rdp-vault.json")))
             .filter(|path| !path.as_os_str().is_empty()),
+        rdp_credentials_file: env::var_os("RDP_USE_RDP_CREDENTIALS_FILE")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from),
         ..DaemonConfig::default()
     };
     let mut worker_backend = None;

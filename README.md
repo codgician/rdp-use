@@ -45,7 +45,13 @@ Add `rdp-use mcp` to your MCP client configuration (it automatically starts and 
 
 Available MCP tools include `session_open` / `session_list` / `session_close`, `desktop_observe`, `desktop_input`, `guest_info`, `command_run`, `terminal_*`, `file_*`, `recording_*`, `trajectory_list`, and `auth_status`.
 
-To automate a Direct RDP connection, have the operator prepare a private JSON file (mode `0600` on Unix) with an array of entries: `targetId`, `user`, `password`, and optional `domain` and `secrets`. The operator starts `rdp-use daemon --rdp-credentials-file /path/to/private.json`; configure the MCP client to run `rdp-use mcp --no-autostart`. Call `session_open` with only the target ID (for example `direct-rdp://host:3389`) and user. Never give the model the file contents or the password. If the desktop asks for another password after connecting, as the GNOME login screen does, put it under a name in `secrets`, for example `"secrets": {"login": "…"}`; the agent types it with the `desktop_input` action `{"type": "type_secret", "name": "login"}` and never sees it.
+To let an agent open a Direct RDP session, put its password in a JSON file that only you can read (mode `0600` on Unix), and name the file in the client configuration above with `"env": { "RDP_USE_RDP_CREDENTIALS_FILE": "/path/to/credentials.json" }`:
+
+```json
+[{ "targetId": "direct-rdp://host:3389", "user": "alice", "password": "…" }]
+```
+
+The agent opens the session with `targetId` and `user` and never sees the password. If the desktop asks for another one after connecting, as the GNOME login screen does, add it to the entry under a name, such as `"secrets": { "login": "…" }`; the agent types it by that name. A daemon that is already running keeps the file it was started with.
 
 The first time a machine presents a self-signed certificate, confirm it in the viewer or with `rdp-use trust direct-rdp://host:3389`, then open the session again. An operator can also enter a password directly in the workbench for a manual connection.
 

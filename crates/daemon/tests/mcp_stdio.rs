@@ -1,13 +1,18 @@
 use std::{
     collections::BTreeSet,
     fs,
+    io::{BufRead, Write},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::Arc,
 };
 
 use rdp_use_daemon::{
     Caller, DaemonConfig, DaemonCore,
-    mcp::{ClientConfig, DaemonClient, DaemonStateFile, run_mcp_loop, write_daemon_state},
+    mcp::{
+        ClientConfig, DaemonClient, DaemonStateFile, read_daemon_state, run_mcp_loop,
+        write_daemon_state,
+    },
     server::{AgentAccess, ServerConfig, serve},
 };
 use rdp_use_protocol::RecordingDetail;
@@ -653,6 +658,60 @@ async fn mcp_acts_as_the_agent_and_yields_to_a_person() {
     drop(r);
     mcp_task.await.unwrap().unwrap();
     server_handle.abort();
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn a_daemon_that_mcp_starts_by_itself_finds_the_credentials_file() {
+    let scratch = std::env::temp_dir().join(format!("rdp-use-mcp-{}", uuid::Uuid::new_v4()));
+    let state_dir = scratch.join("state");
+    let mut mcp = Command::new(env!("CARGO_BIN_EXE_rdp-use"));
+    for variable in [
+        "RDP_USE_DAEMON_URL",
+        "RDP_USE_AGENT_TOKEN",
+        "RDP_USE_AGENT_TARGETS",
+    ] {
+        mcp.env_remove(variable);
+    }
+    let mut mcp = mcp
+        .args(["mcp", "--state-dir"])
+        .arg(&state_dir)
+        .env("RDP_USE_RDP_CREDENTIALS_FILE", credentials_file(&scratch))
+        .env("RDP_USE_WORKER_BIN", mock_worker_bin())
+        .env("RDP_USE_WORKER_BACKEND", "mock")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let open = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "session_open",
+            "arguments": {"targetId": "direct-rdp://127.0.0.1:3389", "user": "alice"}
+        }
+    });
+    writeln!(mcp.stdin.take().unwrap(), "{open}").unwrap();
+    // Up to the first line only: on Windows, the daemon holds the pipe open as well.
+    let mut response = String::new();
+    std::io::BufReader::new(mcp.stdout.take().unwrap())
+        .read_line(&mut response)
+        .unwrap();
+    mcp.wait().unwrap();
+
+    let pid = read_daemon_state(&state_dir)
+        .expect("a daemon was started")
+        .pid;
+    let stop = if cfg!(windows) {
+        Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .status()
+    } else {
+        Command::new("sh")
+            .args(["-c", &format!("kill {pid}")])
+            .status()
+    };
+    assert!(stop.unwrap().success());
+    let response: Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(tool_json(&response["result"])["state"], "connected");
     let _ = fs::remove_dir_all(&scratch);
 }
 
