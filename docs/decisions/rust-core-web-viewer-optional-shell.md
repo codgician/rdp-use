@@ -9,7 +9,8 @@ specs: [viewer-live-and-replay, desktop-shell-ergonomics]
 **Choice.** Put session ownership, authority, the credential vault, and public
 operations in one headless Rust daemon. Share the Rust `protocol` crate between
 host and Windows companion. Bundle the viewer and companion assets in the host
-binary and serve the Web Viewer SPA from it. Keep the transport worker separate.
+binary and serve the Web Viewer, a static React app, from it. Keep the transport
+worker separate.
 
 The optional native desktop shell (`rdp-use-desktop`, a Rust `tao` + `wry`
 binary) hosts the same viewer in the platform WebView: WebKitGTK on Linux,
@@ -31,3 +32,10 @@ WebView, input, and sign-in behavior. Making the shell mandatory would tie headl
 operation to the UI lifecycle; a separate native viewer would duplicate the
 viewer runtime; an Electron shell would ship a second browser
 runtime and a Node main process just to host the same SPA.
+
+Building the viewer takes Node. A framework that renders on a server, such as
+Next.js, would need it at run time too, and with plain DOM code it would be hard
+to keep the canvas, the step inspector, and the terminal in sync.
+
+**Reopen if.** React is too slow for live frames even with the canvas kept apart
+from it, or the bundle gets too large to ship.

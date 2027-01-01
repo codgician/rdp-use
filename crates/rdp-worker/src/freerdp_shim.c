@@ -595,8 +595,9 @@ static UINT clip_on_server_data_response(CliprdrClientContext *clip,
     return CHANNEL_RC_OK;
 }
 
-/* Channels whose FreeRDP handlers draw into the GDI framebuffer.
- * @compass freerdp-client-context-handlers */
+/* Channels whose FreeRDP handlers draw into the GDI framebuffer. For some of the others, such as
+ * `ainput`, that handler aborts the process unless the context is an rdpClientContext, and ours
+ * is not. */
 static BOOL is_gdi_channel(const char *name)
 {
     return strcmp(name, RDPGFX_DVC_CHANNEL_NAME) == 0 ||
@@ -709,7 +710,8 @@ static DWORD verify_certificate_ex(freerdp *instance, const char *host, UINT16 p
         free(observed);
     } else if (cert && !outer && !shim->direct_redirect && !(flags & VERIFY_CERT_FLAG_REDIRECT) &&
                (protocol == RDP_NEG_HYBRID || protocol == RDP_NEG_HYBRID_EX)) {
-        /* @compass person-confirms-server-certificate */
+        /* A fingerprint that only an agent named does not replace the host's own trust.
+         * @compass person-confirms-server-certificate */
         const char *pin = shim->handshake->pin;
         char *observed = freerdp_certificate_get_fingerprint_by_hash(cert, "sha256");
         accepted = (!pin || fingerprint_matches(pin, observed)) &&
@@ -821,7 +823,8 @@ static BOOL configure_common(rdpSettings *s, const ConnectOptions *options)
         !freerdp_settings_set_bool(s, FreeRDP_SupportMultitransport, FALSE) ||
         !freerdp_settings_set_bool(s, FreeRDP_SupportGraphicsPipeline, !options->gateway) ||
         !freerdp_settings_set_bool(s, FreeRDP_SupportDynamicChannels, TRUE) ||
-        /* @compass freerdp-dynamic-channels-thread */
+        /* Otherwise FreeRDP handles these channels in a thread of its own, which draws into the
+         * framebuffer, and frees it, while a screenshot is copied. */
         !freerdp_settings_set_bool(s, FreeRDP_SynchronousDynamicChannels, !options->gateway) ||
         !freerdp_settings_set_bool(s, FreeRDP_RedirectClipboard, options->clipboard ? TRUE : FALSE) ||
         !freerdp_settings_set_bool(s, FreeRDP_UseRdpSecurityLayer, FALSE) ||
@@ -856,6 +859,8 @@ static BOOL configure_common(rdpSettings *s, const ConnectOptions *options)
         fflush(stderr);
     }
 
+    /* No wallpaper, no window contents while dragging, no menu animations, themes or cursor
+     * shadow. That changes what the desktop looks like, so it is off by default. */
     if (options->reduced_effects) {
         if (!freerdp_settings_set_uint32(s, FreeRDP_PerformanceFlags, 0x2f))
             return FALSE;
@@ -1059,6 +1064,7 @@ RdpShim *rdp_shim_connect(const ConnectOptions *options, ConnectResult *result,
         return NULL;
     instance->ContextSize = sizeof(RdpShim);
     instance->PreConnect = pre_connect;
+    /* Without this FreeRDP never loads `rdpdr`, and the guest does not see the release drive. */
     instance->LoadChannels = freerdp_client_load_channels;
     instance->PostConnect = post_connect;
     instance->PostDisconnect = post_disconnect;

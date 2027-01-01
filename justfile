@@ -1,6 +1,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# @compass configurable-recording-detail
+# Development runs keep everything, so that a failure can be explained and agents can improve
+# rdp-use from their own runs.
 export RDP_USE_RECORDING := env("RDP_USE_RECORDING", "full")
 
 # Regenerate Viewer TypeScript contracts from Rust types (single source of truth).

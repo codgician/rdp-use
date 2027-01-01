@@ -2,5 +2,8 @@
 
 /**
  * How much a recording keeps. No setting keeps sign-in credentials or tokens.
+ *
+ * Metadata is the default: a full recording also holds what was on the screen or typed,
+ * even a password, and nobody should get that without having chosen it.
  */
 export type RecordingDetail = "metadata" | "full";

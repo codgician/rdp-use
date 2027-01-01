@@ -1,7 +1,6 @@
 ---
 date: 2026-12-27
 principles: [clean-extensible-architecture, explicit-authority]
-facts: [nixpkgs-freerdp-darwin-shadow-server, macos-first-launch-assessment, macos-wkwebview-webauthn-entitlement]
 depends: [freerdp-worker-isolation, embedded-fido2-auth-no-external-browser]
 supersedes: [linux-first-portable-hosts]
 ---

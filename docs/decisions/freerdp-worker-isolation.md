@@ -1,7 +1,7 @@
 ---
 date: 2026-12-11
 principles: [clean-extensible-architecture, explicit-authority]
-facts: [freerdp-native-aad-connection, freerdp-3-34-aad-jwk-thumbprint-order, nixpkgs-freerdp-darwin-shadow-server, freerdp-client-context-handlers]
+facts: [freerdp-native-aad-connection]
 specs: [session-connection-lifecycle, session-transport-isolation]
 ---
 

@@ -1,6 +1,8 @@
 //! Azure Dev Center REST client for Dev Box discovery and lifecycle management.
 //!
-//! Dev Center uses its own Entra credentials, separate from the host RDP token vault.
+//! Dev Center uses its own Entra credentials, separate from the host RDP token vault. It gets
+//! its tokens from Entra itself: the Azure CLI would be another program to install, takes
+//! seconds for each call, and keeps the sign-in outside rdp-use.
 
 use std::{
     collections::{HashMap, HashSet},

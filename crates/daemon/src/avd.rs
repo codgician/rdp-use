@@ -26,6 +26,7 @@ use crate::{
     private_file::write_private_json,
 };
 
+/// Microsoft's own client for RDP, which FreeRDP uses by default too.
 pub const MSRDC_CLIENT_ID: &str = "a85cf173-4192-42f8-81fa-777a763e6e2c";
 const GATEWAY_SCOPE: &str = "https://www.wvd.microsoft.com/.default offline_access";
 const GATEWAY_TOKEN_SKEW: Duration = Duration::from_secs(60);

@@ -22,3 +22,6 @@ explicit retention rules. Separate viewer, replay, and evaluation pipelines
 would reconstruct different histories. Video alone cannot establish outcomes,
 and retaining raw frames and transcripts indiscriminately would expose
 sensitive content.
+
+**Unverified.** How much disk space a full recording takes, and whether it needs
+a limit.

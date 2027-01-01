@@ -25,8 +25,8 @@ use uuid::Uuid;
 
 use crate::avd::{self, AvdError, RdpTokenVault};
 
-/// Covers launching the worker, before it is asked for anything.
-/// @compass macos-first-launch-assessment
+/// Covers launching the worker, before it is asked for anything. macOS can take more than 5 s
+/// for the first start of a program that was just built or installed.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 const DVC_REPLY_TIMEOUT: Duration = Duration::from_secs(20);

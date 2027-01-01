@@ -298,7 +298,10 @@ struct JsonRpcRequest {
 
 /// What the agent was last told about a session. It starts from what the tool
 /// descriptions assume, so the agent hears only about differences.
-/// @compass agent-learns-state-from-results
+///
+/// They go into tool results, the one thing that every MCP client passes on to the model.
+/// `tools/list_changed` may never reach it, and one list serves every session, so the list
+/// stays the same.
 struct ToldState {
     generation: Option<u64>,
     connected: bool,

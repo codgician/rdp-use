@@ -1,7 +1,7 @@
 ---
 date: 2026-12-11
 principles: [clean-extensible-architecture, explicit-authority]
-facts: [win32-ordinary-input-secure-desktop, windows-dvc-open-without-admin, freerdp-rdpdr-release-drive-loading, dvc-write-completion-cost]
+facts: [win32-ordinary-input-secure-desktop, windows-dvc-open-without-admin]
 specs: [session-companion-bootstrap, guest-commands-and-terminals]
 ---
 
@@ -24,8 +24,9 @@ independent of the companion.
 
 **Cost & rejected.** Depend on permitted drive redirection and authorized
 activation. Blob/SAS provisioning adds a remote dependency for already bundled
-bytes; bulk DVC adds transfer state and write overhead. Redirecting a broad host
-directory or elevating a user-writable install would widen exposure.
+bytes; bulk DVC adds transfer state and write overhead, in one measurement about
+80 ms for each write of 1600 bytes. Redirecting a broad host directory or
+elevating a user-writable install would widen exposure.
 
 **Reopen if.** Policy on a supported target blocks read-only drive redirection,
 or an interrupted update can leave the last verified install unusable.

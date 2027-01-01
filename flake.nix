@@ -18,7 +18,8 @@
           let
             pkgs = nixpkgs.legacyPackages.${system};
             isLinux = pkgs.stdenv.hostPlatform.isLinux;
-            # @compass nixpkgs-freerdp-darwin-shadow-server
+            # Without its servers, which the worker does not use: on macOS they do not compile with
+            # the SDK of this nixpkgs.
             freerdp = if isLinux then pkgs.freerdp else pkgs.freerdp.override { buildServer = false; };
             linuxDesktopLibs = pkgs.lib.optionals isLinux (
               with pkgs;

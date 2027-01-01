@@ -1,7 +1,7 @@
 ---
 date: 2027-01-01
 principles: [clean-extensible-architecture, evidence-driven-evolution]
-facts: [freerdp-dynamic-channels-thread, github-windows-runner-rdp]
+facts: [github-windows-runner-rdp]
 specs: [session-discovery-and-auth]
 ---
 

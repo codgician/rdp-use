@@ -1,6 +1,5 @@
-//! Local FIDO2 OAuth PKCE helpers for Entra `nativeclient` sign-in.
-//!
-//! @compass embedded-fido2-auth-no-external-browser
+//! Local FIDO2 OAuth PKCE helpers for Entra `nativeclient` sign-in, which needs neither an
+//! external browser nor an open port. @compass embedded-fido2-auth-no-external-browser
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -12,9 +11,14 @@ use uuid::Uuid;
 
 use crate::avd::MSRDC_CLIENT_ID;
 
+/// Entra rejects `http://localhost` for the MSRDC client (AADSTS50011), and a sign-in with a
+/// device code as well (AADSTS50206).
 pub const NATIVECLIENT_REDIRECT_URI: &str =
     "https://login.microsoftonline.com/common/oauth2/nativeclient";
 const SIGN_IN_SCOPE: &str = "https://www.wvd.microsoft.com/.default offline_access";
+/// Microsoft's own client for Azure. It gets no tokens for AVD (AADSTS65002), and neither it
+/// nor the MSRDC client can redeem the other's refresh token, so each has a vault of its own.
+/// A tenant that blocks it needs an app of its own.
 pub const DEVCENTER_CLIENT_ID: &str = "04b07795-8ddb-461a-bbee-02f9e1bf7b46";
 pub const DEVCENTER_SIGN_IN_SCOPE: &str = "https://management.azure.com/.default offline_access";
 

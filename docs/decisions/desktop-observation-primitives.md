@@ -1,7 +1,7 @@
 ---
 date: 2026-12-11
 principles: [ground-truth-fidelity, explicit-authority, evidence-driven-evolution]
-facts: [avd-graphics-dirty-regions, avd-resize-reflow, avd-reduced-effects, win32-ordinary-input-secure-desktop, guest-edge-headed-cloudap-sso]
+facts: [win32-ordinary-input-secure-desktop]
 specs: [desktop-observe-and-input, desktop-windows-uia-and-clipboard, guest-files]
 depends: [session-event-trajectory-store]
 ---
@@ -9,8 +9,9 @@ depends: [session-event-trajectory-store]
 # desktop-observation-primitives
 
 **Choice.** Make `desktop_observe` full-frame by default, with opt-in local crop,
-delta from a caller-owned observation, and bounded settle. Bind baselines to the
-session generation and frame geometry; report stale baselines and unchanged
+delta from a caller-owned observation, and bounded settle, which waits until
+nothing is painted any more: an idle desktop repaints nothing. Bind baselines to
+the session generation and frame geometry; report stale baselines and unchanged
 frames explicitly. Preserve normal remote layout and visual effects. Route all
 physical pointer and keyboard input exclusively through the transport's native
 input path (FreeRDP client input for Phase 1; future VNC/KVM native input behind
@@ -41,10 +42,11 @@ fire-and-forget and subject to guest focus/IME state, so callers rely on
 re-observation and companion sensing rather than synthetic delivery ACKs, and
 UAC consent remains guarded by explicit operator authority rather than a
 companion input gate. Remote resize and reduced effects change what the operator
-or agent sees, and the observed default EGFX path did not expose the
-instrumented GDI text orders. Headless guest Edge did not sign in under the
-tested policy; non-loopback CDP or a browser extension would expand access
-without a demonstrated need.
+or agent sees: a resize makes the open windows reflow, which took about 0.7 s to
+settle. The observed default EGFX path did not expose the instrumented GDI text
+orders. Headless guest Edge did not sign in under the tested policy;
+non-loopback CDP or a browser extension would expand access without a
+demonstrated need.
 
 **Reopen if.** Matched live evaluations show repeatable task failures that
 physical input and pixel or UIA observation cannot address.

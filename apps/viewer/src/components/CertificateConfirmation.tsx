@@ -18,7 +18,7 @@ function formatSha256(sha256: string): string {
   return (sha256.toUpperCase().match(/../g) ?? []).join(":");
 }
 
-// @compass person-confirms-server-certificate
+// Only a person is shown the fingerprint and can confirm it. @compass person-confirms-server-certificate
 export function CertificateConfirmation({
   api,
   certificate,

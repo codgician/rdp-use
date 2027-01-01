@@ -36,8 +36,8 @@ Usage:
 
 Login defaults to --scope all.";
 
-/// Entra offers security keys only to user agents it knows.
-/// @compass entra-fido-user-agent-gate
+/// Entra offers security keys only to user agents it knows, and WKWebView's own is not one
+/// of them.
 #[cfg(target_os = "macos")]
 const LOGIN_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 #[cfg(not(target_os = "macos"))]
@@ -525,7 +525,8 @@ fn run_login(raw_args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::
             });
         });
 
-    // @compass macos-wkwebview-webauthn-entitlement
+    // Neither WebKitGTK nor WKWebView offers security keys to this page. Apple keeps them for
+    // web browsers.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let builder = builder.with_initialization_script(include_str!("webauthn_bridge.js"));
 

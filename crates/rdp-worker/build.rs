@@ -3,7 +3,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/freerdp_shim.c");
 
     let mut freerdp = pkg_config::Config::new();
-    // @compass freerdp-3-34-aad-jwk-thumbprint-order
+    // 3.34.0 puts the fields of the key's thumbprint in the wrong order, and Windows then refuses
+    // the sign-in with 0xC0048557: https://github.com/FreeRDP/FreeRDP/pull/14368
     freerdp.atleast_version("3.34.2").cargo_metadata(false);
     let Ok(rdp) = freerdp.probe("freerdp3") else {
         return;

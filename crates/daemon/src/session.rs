@@ -79,7 +79,6 @@ pub struct DaemonConfig {
     /// Where the server certificates that a person confirmed are kept; `None` forgets
     /// them when the daemon stops.
     pub certificates_path: Option<PathBuf>,
-    // @compass configurable-recording-detail
     pub recording: RecordingDetail,
     /// Automatically recover transient disconnects in the background with bounded backoff.
     pub auto_reconnect: bool,

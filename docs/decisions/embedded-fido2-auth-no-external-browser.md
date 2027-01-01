@@ -1,7 +1,7 @@
 ---
 date: 2026-12-13
 principles: [explicit-authority, clean-extensible-architecture]
-facts: [freerdp-native-aad-connection, freerdp-default-avd-client-id, cloudap-prt-strength-rollover, msrdc-native-client-token-flow, linux-broker-interactive-mfa, linux-webkitgtk-ctap2-fido2-bridge, macos-wkwebview-webauthn-entitlement, entra-fido-user-agent-gate, freerdp-aad-helper-pipe-protocol, entra-msrdc-arm-client-isolation-and-sif]
+facts: [freerdp-native-aad-connection]
 specs: [session-discovery-and-auth, desktop-shell-ergonomics]
 supersedes: [zero-port-fido2-auth]
 ---

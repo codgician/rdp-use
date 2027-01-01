@@ -643,7 +643,8 @@ impl ConPtyProcess {
 
         let mut si: StartupInfoExW = unsafe { std::mem::zeroed() };
         si.startup_info.cb = std::mem::size_of::<StartupInfoExW>() as Dword;
-        // @compass conpty-redirected-parent-stdio
+        // Otherwise the shell takes our standard handles when they are redirected, and its
+        // output bypasses the pseudoconsole: https://github.com/microsoft/terminal/issues/11276
         si.startup_info.dw_flags = STARTF_USESTDHANDLES;
         si.lp_attribute_list = attr_ptr;
 

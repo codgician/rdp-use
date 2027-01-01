@@ -1138,7 +1138,7 @@ fn a_full_recording_survives_a_restart_without_credentials() {
     const FILE_BODY: &str = "RklMRV9CT0RZXzc3YWI=";
     const TYPED: &str = "typed for the recording";
     const COPIED: &str = "copied for the recording";
-    let beacon = Beacon("trajectory-event-store", "configurable-recording-detail");
+    let beacon = Beacon("trajectory-event-store", "session-event-trajectory-store");
     let scratch = Scratch::new(&beacon);
     let start = || {
         DaemonCore::new(DaemonConfig {
