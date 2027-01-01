@@ -448,6 +448,38 @@ async fn mcp_acts_as_the_agent_and_yields_to_a_person() {
         .unwrap_err();
     assert!(bypass.contains("FORBIDDEN"));
     assert!(!bypass.contains(PASSWORD));
+    // A malformed request is told which field is wrong, but gets no value back.
+    let mut malformed = arguments.clone();
+    malformed["width"] = json!("800");
+    let refused = call_tool(&mut w, &mut r, 20, "session_open", malformed).await;
+    let refusal = refused["content"][0]["text"].as_str().unwrap();
+    assert!(
+        refusal.contains("width: expected u32") && !refusal.contains("800"),
+        "{refusal}"
+    );
+    let quoted = format!("{PASSWORD}, expected invalid type: {PASSWORD}");
+    for (field, auth) in [
+        ("directAuth: expected", json!(quoted)),
+        (
+            "directAuth.domain: expected",
+            json!({"username": "alice", "password": PASSWORD, "domain": [quoted]}),
+        ),
+        ("missing field `username`", json!({"password": PASSWORD})),
+    ] {
+        let refusal = person
+            .post_json(
+                "/sessions/open",
+                &json!({"targetId": TARGET, "user": "alice", "directAuth": auth}),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            refusal.contains("INVALID_REQUEST")
+                && refusal.contains(field)
+                && !refusal.contains(PASSWORD),
+            "{refusal}"
+        );
+    }
     let unconfigured = call_tool(
         &mut w,
         &mut r,

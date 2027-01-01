@@ -279,6 +279,8 @@ pub enum DaemonError {
     #[error("{0}")]
     InvalidRequest(&'static str),
     #[error("{0}")]
+    MalformedRequest(String),
+    #[error("{0}")]
     Frame(#[from] FrameError),
     #[error("{0}")]
     WorkerUnavailable(String),

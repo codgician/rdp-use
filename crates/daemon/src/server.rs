@@ -885,13 +885,30 @@ async fn confirm_certificate(
     Ok(Json(json!({ "confirmed": true })))
 }
 
+/// Says what is wrong with a request and where, without the value: it may be a password.
+fn without_values(rejection: &JsonRejection) -> String {
+    let text = rejection.body_text();
+    let Some(value) = ["invalid type: ", "invalid value: "]
+        .iter()
+        .filter_map(|kind| text.find(kind))
+        .min()
+    else {
+        return text;
+    };
+    // The value can contain anything, but what was expected always comes last.
+    let expected = text[value..]
+        .rsplit_once(", expected ")
+        .map_or("another value", |(_, expected)| expected);
+    format!("{}expected {expected}", &text[..value])
+}
+
 async fn open_session(
     State(state): State<AppState>,
     Extension(access): Extension<Access>,
     request: Result<Json<OpenSessionRequest>, JsonRejection>,
 ) -> Result<impl IntoResponse, DaemonError> {
     let Json(request) =
-        request.map_err(|_| DaemonError::InvalidRequest("invalid session open request"))?;
+        request.map_err(|rejection| DaemonError::MalformedRequest(without_values(&rejection)))?;
     access.check(&request.target_id)?;
     let session = blocking(Arc::clone(&state.core), move |core| {
         core.open_session_as(request, access.caller)
@@ -1307,7 +1324,9 @@ impl IntoResponse for DaemonError {
             HumanTakeover => (StatusCode::CONFLICT, "HUMAN_TAKEOVER"),
             ClipboardDisabled => (StatusCode::CONFLICT, "CLIPBOARD_DISABLED"),
             ClipboardFailed(_) => (StatusCode::BAD_GATEWAY, "CLIPBOARD_FAILED"),
-            InvalidRequest(_) | Frame(_) => (StatusCode::BAD_REQUEST, "INVALID_REQUEST"),
+            InvalidRequest(_) | MalformedRequest(_) | Frame(_) => {
+                (StatusCode::BAD_REQUEST, "INVALID_REQUEST")
+            }
             WorkerUnavailable(_) => (StatusCode::BAD_GATEWAY, "WORKER_UNAVAILABLE"),
             Avd(AvdError::InvalidImport) => (StatusCode::BAD_REQUEST, "INVALID_REQUEST"),
             Avd(AvdError::MissingRefreshToken | AvdError::RefreshRejected(_)) => {
