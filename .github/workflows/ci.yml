@@ -1,9 +1,22 @@
 name: Build & Test
 
+# A full run is billed as about 100 minutes of Linux, as macOS costs ten times as much and Windows nearly twice. No job
+# here reads text and records, so a change of nothing else starts none. compass.yml checks the records.
 on:
   pull_request:
+    paths-ignore: &text
+      - "docs/**"
+      - "*.md"
+      - ".agents/**"
+      - ".claude/**"
+      - ".codex/**"
+      - ".omp/**"
+      - ".pi/**"
+      - ".github/hooks/**"
+      - ".github/workflows/compass.yml"
   push:
     branches: [main]
+    paths-ignore: *text
   workflow_dispatch:
 
 concurrency:
@@ -132,9 +145,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-26.04, macos-15]
+        include:
+          - runner: ubuntu-26.04
+            minutes: 40
+          # Takes 4 minutes. Now and then Nix stops there for good while it downloads and builds at once: run it again.
+          # Only an update of flake.lock that brings packages which no cache has can need more.
+          - runner: macos-15
+            minutes: 12
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.minutes }}
     steps:
       - uses: actions/checkout@v7
         with:
