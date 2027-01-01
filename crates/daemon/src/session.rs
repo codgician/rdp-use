@@ -724,17 +724,19 @@ impl DaemonCore {
             let certificate =
                 self.expected_certificate(&request.target_id, tls_fingerprint.as_ref(), caller)?;
             let direct_auth = match request.direct_auth.take() {
-                None if request.target_id.provider() == TargetProvider::DirectRdp => self
-                    .config
-                    .rdp_credentials_file
-                    .as_deref()
-                    .map(|path| read_direct_credential(path, &request.target_id, &request.user))
-                    .transpose()?
-                    .map(|entry| DirectRdpAuth {
+                None if request.target_id.provider() == TargetProvider::DirectRdp => {
+                    let path = self
+                        .config
+                        .rdp_credentials_file
+                        .as_deref()
+                        .ok_or(DaemonError::DirectCredentialsRequired)?;
+                    let entry = read_direct_credential(path, &request.target_id, &request.user)?;
+                    Some(DirectRdpAuth {
                         username: entry.user,
                         password: entry.password,
                         domain: entry.domain,
-                    }),
+                    })
+                }
                 auth => auth,
             };
             (target.take_recovery(), certificate, direct_auth)

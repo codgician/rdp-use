@@ -57,9 +57,25 @@ async fn evaluation_runner_executes_all_scenarios_over_production_http_and_diffs
     let scratch = std::env::temp_dir().join(format!("rdp-use-eval-beacon-{}", Uuid::new_v4()));
     let guest_scratch = scratch.join("guest");
     fs::create_dir_all(&guest_scratch).expect("create guest scratch dir");
+    let credentials = scratch.join("credentials.json");
+    let mut file = fs::OpenOptions::new();
+    file.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        file.mode(0o600);
+    }
+    serde_json::to_writer(
+        file.open(&credentials).expect("create credentials file"),
+        &serde_json::json!([{
+            "targetId": "direct-rdp://127.0.0.1:3389", "user": "eval-operator", "password": "test-password"
+        }]),
+    )
+    .expect("write credentials file");
 
     let mut config = DaemonConfig {
         recording_dir: scratch.join("recordings"),
+        rdp_credentials_file: Some(credentials),
         auto_reconnect: false,
         ..DaemonConfig::default()
     };

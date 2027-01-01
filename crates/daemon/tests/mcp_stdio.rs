@@ -1,4 +1,9 @@
-use std::{collections::BTreeSet, fs, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use rdp_use_daemon::{
     Caller, DaemonConfig, DaemonCore,
@@ -29,6 +34,30 @@ fn mock_worker_bin() -> PathBuf {
         })
 }
 
+/// Writes a credentials file that signs alice in to the mock server.
+fn credentials_file(dir: &Path) -> PathBuf {
+    write_credentials(
+        dir,
+        json!([{
+            "targetId": "direct-rdp://127.0.0.1:3389", "user": "alice", "password": "test-password"
+        }]),
+    )
+}
+
+fn write_credentials(dir: &Path, entries: Value) -> PathBuf {
+    fs::create_dir_all(dir).unwrap();
+    let path = dir.join("credentials.json");
+    let mut file = fs::OpenOptions::new();
+    file.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        file.mode(0o600);
+    }
+    serde_json::to_writer(file.open(&path).unwrap(), &entries).unwrap();
+    path
+}
+
 async fn rpc(
     writer: &mut (impl tokio::io::AsyncWriteExt + Unpin),
     reader: &mut (impl tokio::io::AsyncBufReadExt + Unpin),
@@ -48,8 +77,12 @@ async fn mcp_stdio_end_to_end_session_observe_input_trajectory_close() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let token = "mcp-test-token-12345".to_owned();
+    let scratch = std::env::temp_dir().join(format!("rdp-use-mcp-{}", uuid::Uuid::new_v4()));
 
-    let mut daemon_cfg = DaemonConfig::default();
+    let mut daemon_cfg = DaemonConfig {
+        rdp_credentials_file: Some(credentials_file(&scratch)),
+        ..DaemonConfig::default()
+    };
     daemon_cfg.worker.binary = mock_worker_bin();
     daemon_cfg.worker.args = vec!["--backend".into(), "mock".into()];
     daemon_cfg.vault_path = None;
@@ -244,6 +277,7 @@ async fn mcp_stdio_end_to_end_session_observe_input_trajectory_close() {
     drop(reader);
     mcp_task.await.unwrap().unwrap();
     server_handle.abort();
+    let _ = fs::remove_dir_all(&scratch);
 }
 
 async fn call_tool(
@@ -301,22 +335,13 @@ async fn mcp_acts_as_the_agent_and_yields_to_a_person() {
         },
     )
     .unwrap();
-    let credentials = scratch.join("credentials.json");
-    let mut file = fs::OpenOptions::new();
-    file.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        file.mode(0o600);
-    }
-    serde_json::to_writer(
-        file.open(&credentials).unwrap(),
-        &json!([{
+    let credentials = write_credentials(
+        &scratch,
+        json!([{
             "targetId": TARGET, "user": "alice", "password": PASSWORD, "domain": "CONTOSO",
             "secrets": {"login": SECRET}
         }]),
-    )
-    .unwrap();
+    );
     let guest_input = scratch.join("guest-input.jsonl");
     let mut daemon_cfg = DaemonConfig {
         recording: RecordingDetail::Full,
@@ -654,6 +679,7 @@ async fn only_a_person_can_confirm_a_server_certificate() {
         let mut config = DaemonConfig {
             recording_dir: scratch.join("recordings"),
             certificates_path: Some(scratch.join("confirmed-certificates.json")),
+            rdp_credentials_file: Some(credentials_file(&scratch)),
             recovery_backoffs: vec![std::time::Duration::from_millis(20); 3],
             ..DaemonConfig::default()
         };
@@ -803,6 +829,7 @@ async fn the_agent_is_told_once_whenever_what_it_can_do_changes() {
 
     let mut daemon_cfg = DaemonConfig {
         recording_dir: scratch.join("recordings"),
+        rdp_credentials_file: Some(credentials_file(&scratch)),
         recovery_backoffs: vec![std::time::Duration::from_millis(20); 3],
         ..DaemonConfig::default()
     };
@@ -950,8 +977,12 @@ async fn mcp_stdio_clipboard_and_retained_command_tools() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let token = "mcp-test-token-67890".to_owned();
+    let scratch = std::env::temp_dir().join(format!("rdp-use-mcp-{}", uuid::Uuid::new_v4()));
 
-    let mut daemon_cfg = DaemonConfig::default();
+    let mut daemon_cfg = DaemonConfig {
+        rdp_credentials_file: Some(credentials_file(&scratch)),
+        ..DaemonConfig::default()
+    };
     daemon_cfg.worker.binary = mock_worker_bin();
     daemon_cfg.worker.args = vec!["--backend".into(), "mock".into()];
     daemon_cfg.vault_path = None;
@@ -1218,4 +1249,5 @@ async fn mcp_stdio_clipboard_and_retained_command_tools() {
     drop(r);
     mcp_task.await.unwrap().unwrap();
     server_handle.abort();
+    let _ = fs::remove_dir_all(&scratch);
 }

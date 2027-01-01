@@ -124,6 +124,11 @@ fn request(beacon: &Beacon, user: &str, force: bool) -> OpenSessionRequest {
     let mut request = OpenSessionRequest::new(target, user.to_owned());
     request.width = Some(64);
     request.height = Some(48);
+    request.direct_auth = Some(DirectRdpAuth {
+        username: user.to_owned(),
+        password: "test-password".to_owned(),
+        domain: None,
+    });
     request.force = force;
     request
 }
@@ -661,6 +666,48 @@ fn bounded_auto_recovery_advances_generation_without_input_replay() {
 }
 
 #[test]
+fn opening_without_credentials_leaves_the_session_and_its_recovery_alone() {
+    let beacon = Beacon("session-discovery-and-auth", "agent-operator-by-default");
+    let scratch = Scratch::new(&beacon);
+    let core = daemon_with_recovery(
+        &beacon,
+        &scratch,
+        vec!["--crash-on-input".into()],
+        true,
+        vec![Duration::from_millis(500)],
+    );
+    let first = beacon.require(
+        core.open_session(request(&beacon, "alice", false)),
+        "a person opens a session with a password",
+    );
+    let target = &first.target_id;
+    let refused = |force| {
+        let mut open = request(&beacon, "alice", force);
+        open.direct_auth = None;
+        matches!(
+            core.open_session_as(open, Caller::Agent),
+            Err(DaemonError::DirectCredentialsRequired)
+        )
+    };
+    beacon.check(
+        refused(true),
+        "the agent cannot replace a session that it has no credentials for",
+    );
+    let observed = observation(&beacon, &core, target, first.generation, None);
+    let _ = core.send_input(target, Caller::LocalOperator, input(&observed, click()));
+    beacon.check(refused(false), "nor open it again while it is reconnecting");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while beacon
+        .require(core.session(target), "the session still exists")
+        .generation
+        == first.generation
+    {
+        beacon.check(Instant::now() < deadline, "the recovery went on");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn non_retryable_preemption_stops_recovery_and_reports_reason() {
     let beacon = Beacon("session-connection-lifecycle", "freerdp-worker-isolation");
     let scratch = Scratch::new(&beacon);
@@ -1008,9 +1055,11 @@ fn takeover_turns_away_only_the_agent_actions_that_collide() {
         ),
         "the agent cannot close the session under the person",
     );
+    let mut replace = request(&beacon, "alice", true);
+    replace.direct_auth = None;
     beacon.check(
         matches!(
-            core.open_session_as(request(&beacon, "alice", true), Caller::Agent),
+            core.open_session_as(replace, Caller::Agent),
             Err(DaemonError::HumanTakeover)
         ),
         "nor replace it with force",

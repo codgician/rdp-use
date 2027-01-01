@@ -224,6 +224,10 @@ try {
   const certificate = 'c3'.repeat(32);
   const certificateFile = join(scratch, 'certificate');
   writeFileSync(certificateFile, certificate);
+  const credentialsFile = join(scratch, 'credentials.json');
+  writeFileSync(credentialsFile, JSON.stringify([
+    { targetId: 'direct-rdp://agent-host:3389', user: 'operator', password: 'test-pass' },
+  ]), { mode: 0o600 });
   const env = { ...process.env };
   for (const name of ['RDP_USE_LISTEN', 'RDP_USE_TOKEN', 'RDP_USE_AGENT_TOKEN', 'RDP_USE_AGENT_TARGETS',
     'RDP_USE_RECORDING', 'RDP_USE_RECORDING_DIR', 'RDP_USE_BOOTSTRAP_DRIVE_DIR']) delete env[name];
@@ -232,6 +236,7 @@ try {
     '--worker-arg', '--input-log', '--worker-arg', inputLog,
     '--worker-arg', '--certificate-file', '--worker-arg', certificateFile, '--viewer-dir', viewerDir,
     '--state-dir', stateDir, '--vault-path', join(scratch, 'vault.json'), '--recording', 'full',
+    '--rdp-credentials-file', credentialsFile,
   ], env));
   const { url, operatorToken: token, agentToken } = await waitFor('daemon.json', () => {
     try {
