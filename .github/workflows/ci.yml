@@ -140,7 +140,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: DeterminateSystems/nix-installer-action@v17
-      - uses: DeterminateSystems/magic-nix-cache-action@v13
       - name: Build full rdp-use package (Viewer + FreeRDP worker + desktop shell)
         run: nix build --no-link --print-out-paths
 
