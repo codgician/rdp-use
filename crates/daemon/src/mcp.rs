@@ -778,7 +778,7 @@ fn tool_definitions() -> Value {
                     "force": { "type": "boolean" },
                     "width": { "type": "integer", "minimum": 320, "maximum": 7680 },
                     "height": { "type": "integer", "minimum": 200, "maximum": 4320 },
-                    "tlsFingerprint": { "type": "string", "description": "SHA-256 fingerprint of the only server certificate to accept, as 64 hex digits, optionally with colons or a sha256: prefix. Usually left out. Use only one the operator gave you, never one read from the server." },
+                    "tlsFingerprint": { "type": "string", "description": "SHA-256 fingerprint of the only server certificate to accept, as 64 hex digits, optionally with colons or a sha256: prefix. Usually left out. Use only one the operator gave you, never one read from the server. It does not replace a person's confirmation." },
                     "clipboard": { "type": "boolean", "description": "Enable RDP text clipboard redirection (default true)." },
                     "reducedEffects": { "type": "boolean" }
                 },

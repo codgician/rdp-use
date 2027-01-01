@@ -20,8 +20,8 @@ use rdp_use_protocol::{
     dvc::{DvcOp, DvcPayload},
     frame::FrameError,
     ipc::{
-        AvdConnectAuth, DirectRdpAuth, InputDelivery, InterruptionReason, MAX_IPC_REQUEST_BYTES,
-        WorkerErrorCode,
+        AvdConnectAuth, DirectRdpAuth, Fingerprint, InputDelivery, InterruptionReason,
+        MAX_IPC_REQUEST_BYTES, WorkerErrorCode,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -109,6 +109,7 @@ struct DirectCredential {
     user: String,
     password: String,
     domain: Option<String>,
+    tls_fingerprint: Option<String>,
     #[serde(default)]
     secrets: BTreeMap<String, String>,
 }
@@ -137,7 +138,7 @@ fn read_direct_credential(
     let mut matches = entries
         .into_iter()
         .filter(|entry| &entry.target_id == target_id && entry.user == user);
-    let entry = matches
+    let mut entry = matches
         .next()
         .ok_or(DaemonError::DirectCredentialsRequired)?;
     if matches.next().is_some()
@@ -146,7 +147,30 @@ fn read_direct_credential(
     {
         return Err(DaemonError::DirectCredentialsFile);
     }
+    if let Some(value) = &mut entry.tls_fingerprint {
+        *value = parse_sha256(value).ok_or(DaemonError::DirectCredentialsFile)?;
+    }
     Ok(entry)
+}
+
+/// Combines the fingerprint asked for with one that the operator or a person `vouched`
+/// for. Without either, the host's own trust decides.
+/// @compass person-confirms-server-certificate
+fn expected_certificate(
+    given: Option<Fingerprint>,
+    vouched: Option<String>,
+) -> Result<Option<Fingerprint>, DaemonError> {
+    match (given, vouched) {
+        (given, None) => Ok(given),
+        (Some(given), Some(_)) if given.vouched => Ok(Some(given)),
+        (Some(given), Some(sha256)) if given.sha256 != sha256 => Err(DaemonError::InvalidRequest(
+            "tlsFingerprint differs from the certificate that the operator or a person confirmed for this server; leave it out to use the confirmed one",
+        )),
+        (_, Some(sha256)) => Ok(Some(Fingerprint {
+            sha256,
+            vouched: true,
+        })),
+    }
 }
 
 /// The actions as the worker gets them: with the text of each named secret.
@@ -303,7 +327,9 @@ pub enum DaemonError {
         certificate: Box<PendingCertificate>,
         caller: Caller,
     },
-    #[error("the server's certificate does not match tlsFingerprint")]
+    #[error(
+        "the server's certificate does not match the tlsFingerprint from the request or from the operator's credentials file"
+    )]
     CertificateMismatch,
     #[error("ask the operator to configure Direct RDP credentials for this target and user")]
     DirectCredentialsRequired,
@@ -383,10 +409,20 @@ struct ReconnectProfile {
     target_id: CanonicalTarget,
     user: String,
     prefs: ConnectionPrefs,
-    tls_fingerprint: Option<String>,
+    /// From the request or the credentials file, not from a person's confirmation.
+    tls_fingerprint: Option<Fingerprint>,
     direct_auth: Option<DirectRdpAuth>,
     avd_auth: Option<AvdConnectAuth>,
     discover_avd: bool,
+}
+
+impl ReconnectProfile {
+    /// Whether this certificate is another one than the request or the credentials file names.
+    fn rules_out(&self, sha256: &str) -> bool {
+        self.tls_fingerprint
+            .as_ref()
+            .is_some_and(|expected| expected.sha256 != sha256)
+    }
 }
 
 struct RecoveryRuntime {
@@ -645,28 +681,6 @@ impl DaemonCore {
         }
     }
 
-    /// The only certificate to accept from `target`, unless the host's own trust decides.
-    fn expected_certificate(
-        &self,
-        target: &CanonicalTarget,
-        given: Option<&String>,
-        caller: Caller,
-    ) -> Result<Option<String>, DaemonError> {
-        let confirmed = self
-            .certificates
-            .confirmed(target)
-            .map_err(DaemonError::Certificates)?;
-        if caller == Caller::Agent
-            && let (Some(given), Some(confirmed)) = (given, &confirmed)
-            && given != confirmed
-        {
-            return Err(DaemonError::InvalidRequest(
-                "tlsFingerprint differs from the certificate a person confirmed for this server; leave it out to use the confirmed one",
-            ));
-        }
-        Ok(given.cloned().or(confirmed))
-    }
-
     pub fn open_session(&self, request: OpenSessionRequest) -> Result<SessionSummary, DaemonError> {
         self.open_session_as(request, Caller::LocalOperator)
     }
@@ -692,20 +706,30 @@ impl DaemonCore {
         );
         let mut prefs = request.prefs(ConnectionPrefs::default());
         let mut tls_fingerprint = match request.tls_fingerprint.take() {
-            Some(value) => Some(parse_sha256(&value).ok_or(DaemonError::InvalidRequest(
-                "tlsFingerprint must be a SHA-256 fingerprint of 64 hex digits",
-            ))?),
+            Some(value) => Some(Fingerprint {
+                sha256: parse_sha256(&value).ok_or(DaemonError::InvalidRequest(
+                    "tlsFingerprint must be a SHA-256 fingerprint of 64 hex digits",
+                ))?,
+                vouched: caller == Caller::LocalOperator,
+            }),
             None => None,
         };
-        let (pending_recovery, certificate, direct_auth) = {
+        let (pending_recovery, named, certificate, direct_auth) = {
             let mut target = lock(&handle)?;
             self.refresh_target(&handle, &mut target);
             if let Some(active) = &mut target.session {
                 if active.summary.user == request.user {
                     prefs = request.prefs(active.prefs);
-                    tls_fingerprint = tls_fingerprint.or_else(|| active.tls_fingerprint.clone());
-                    if prefs != active.prefs || tls_fingerprint != active.tls_fingerprint {
+                    let earlier = active.tls_fingerprint.as_ref();
+                    if prefs != active.prefs
+                        || tls_fingerprint
+                            .as_ref()
+                            .is_some_and(|given| earlier.is_none_or(|e| e.sha256 != given.sha256))
+                    {
                         return Err(DaemonError::PreferenceConflict);
+                    }
+                    if !tls_fingerprint.as_ref().is_some_and(|given| given.vouched) {
+                        tls_fingerprint = earlier.cloned();
                     }
                     if active.worker.is_some() && !request.force {
                         return Ok(active.summary.clone());
@@ -723,8 +747,7 @@ impl DaemonCore {
             if !valid_geometry(prefs.width, prefs.height) {
                 return Err(DaemonError::InvalidRequest("invalid desktop dimensions"));
             }
-            let certificate =
-                self.expected_certificate(&request.target_id, tls_fingerprint.as_ref(), caller)?;
+            let mut configured = None;
             let direct_auth = match request.direct_auth.take() {
                 None if request.target_id.provider() == TargetProvider::DirectRdp => {
                     let path = self
@@ -733,6 +756,7 @@ impl DaemonCore {
                         .as_deref()
                         .ok_or(DaemonError::DirectCredentialsRequired)?;
                     let entry = read_direct_credential(path, &request.target_id, &request.user)?;
+                    configured = entry.tls_fingerprint;
                     Some(DirectRdpAuth {
                         username: entry.user,
                         password: entry.password,
@@ -741,7 +765,13 @@ impl DaemonCore {
                 }
                 auth => auth,
             };
-            (target.take_recovery(), certificate, direct_auth)
+            let named = expected_certificate(tls_fingerprint.clone(), configured)?;
+            let confirmed = self
+                .certificates
+                .confirmed(&request.target_id)
+                .map_err(DaemonError::Certificates)?;
+            let certificate = expected_certificate(named.clone(), confirmed)?;
+            (target.take_recovery(), named, certificate, direct_auth)
         };
         if let Some(task) = pending_recovery {
             task.cancel_and_drain();
@@ -793,7 +823,7 @@ impl DaemonCore {
             target_id: request.target_id.clone(),
             user: request.user.clone(),
             prefs,
-            tls_fingerprint: tls_fingerprint.clone(),
+            tls_fingerprint: named,
             direct_auth: direct_auth.clone(),
             avd_auth: (!discover_avd).then(|| avd_auth.clone()).flatten(),
             discover_avd,
@@ -825,7 +855,7 @@ impl DaemonCore {
         )
         .map_err(|error| match error {
             WorkerError::Token(error) => DaemonError::Avd(error),
-            WorkerError::UntrustedCertificate(_) if tls_fingerprint.is_some() => {
+            WorkerError::UntrustedCertificate(sha256) if reconnect_profile.rules_out(&sha256) => {
                 DaemonError::CertificateMismatch
             }
             WorkerError::UntrustedCertificate(sha256) => {
@@ -1374,15 +1404,17 @@ fn run_recovery_loop(
             return;
         }
 
-        let certificate = match &profile.tls_fingerprint {
-            Some(given) => Some(given.clone()),
-            None => match runtime.certificates.confirmed(&profile.target_id) {
-                Ok(confirmed) => confirmed,
-                Err(error) => {
-                    last_error = DaemonError::Certificates(error).to_string();
-                    break;
-                }
-            },
+        let certificate = match runtime
+            .certificates
+            .confirmed(&profile.target_id)
+            .map_err(DaemonError::Certificates)
+            .and_then(|confirmed| expected_certificate(profile.tls_fingerprint.clone(), confirmed))
+        {
+            Ok(certificate) => certificate,
+            Err(error) => {
+                last_error = error.to_string();
+                break;
+            }
         };
         let token_vault = is_avd.then_some(runtime.vault.as_ref());
         let on_end = make_on_end(
@@ -1439,7 +1471,9 @@ fn run_recovery_loop(
                     .session
                     .as_ref()
                     .is_some_and(|s| s.summary.human_takeover);
+                let mut tls_fingerprint = None;
                 if let Some(old) = target.session.take() {
+                    tls_fingerprint = old.tls_fingerprint;
                     target.archives.push(old.trajectory.path());
                 }
                 target.generation = next_generation;
@@ -1464,7 +1498,7 @@ fn run_recovery_loop(
                 let mut session = Session {
                     summary,
                     prefs: profile.prefs,
-                    tls_fingerprint: profile.tls_fingerprint.clone(),
+                    tls_fingerprint,
                     reconnect: profile,
                     worker: Some(worker),
                     observations: Observations::default(),
@@ -1493,7 +1527,7 @@ fn run_recovery_loop(
                 let stop = is_non_retryable_worker_error(&error);
                 last_error = error.to_string();
                 if let WorkerError::UntrustedCertificate(sha256) = error
-                    && profile.tls_fingerprint.is_none()
+                    && !profile.rules_out(&sha256)
                     && let Err(error) = runtime.certificates.hold(&profile.target_id, sha256)
                 {
                     last_error = DaemonError::Certificates(error).to_string();
@@ -1538,7 +1572,7 @@ fn run_recovery_loop(
 struct Session {
     summary: SessionSummary,
     prefs: ConnectionPrefs,
-    tls_fingerprint: Option<String>,
+    tls_fingerprint: Option<Fingerprint>,
     reconnect: ReconnectProfile,
     worker: Option<Worker>,
     observations: Observations,

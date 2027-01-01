@@ -803,6 +803,10 @@ async fn only_a_person_can_confirm_a_server_certificate() {
     let given =
         |sha256: &str| json!({ "targetId": TARGET, "user": "alice", "tlsFingerprint": sha256 });
     let confirm = |sha256: &str| json!({ "targetId": TARGET, "sha256": sha256 });
+    let path = format!(
+        "/sessions/{}",
+        percent_encoding::utf8_percent_encode(TARGET, percent_encoding::NON_ALPHANUMERIC)
+    );
     const CONFIRM: &str = "/certificates/confirm";
     const PENDING: &str = "/certificates/pending";
 
@@ -826,6 +830,21 @@ async fn only_a_person_can_confirm_a_server_certificate() {
         .unwrap_err();
     assert!(refused.contains("CERTIFICATE_MISMATCH"), "{refused}");
     assert!(!refused.contains(&first), "{refused}");
+
+    // Naming the right certificate does not vouch for it either, unless the operator does so.
+    let refused = agent
+        .post_json("/sessions/open", &given(&first))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("CERTIFICATE_UNCONFIRMED"), "{refused}");
+    person
+        .post_json("/sessions/open", &given(&first))
+        .await
+        .unwrap();
+    person
+        .post_json(&format!("{path}/close"), &json!({}))
+        .await
+        .unwrap();
 
     // The person sees it, and can confirm only what the server presented.
     let waiting = person.get_json(PENDING).await.unwrap();
@@ -851,10 +870,6 @@ async fn only_a_person_can_confirm_a_server_certificate() {
 
     // A connection that comes back with another certificate is not resumed.
     fs::write(&presented, &second).unwrap();
-    let path = format!(
-        "/sessions/{}",
-        percent_encoding::utf8_percent_encode(TARGET, percent_encoding::NON_ALPHANUMERIC)
-    );
     let observed = agent
         .post_json(&format!("{path}/observe"), &json!({}))
         .await
@@ -899,6 +914,27 @@ async fn only_a_person_can_confirm_a_server_certificate() {
     let refused = person.post_json("/sessions/open", &open).await.unwrap_err();
     assert!(refused.contains(&second), "{refused}");
     person.post_json(CONFIRM, &confirm(&second)).await.unwrap();
+    agent.post_json("/sessions/open", &open).await.unwrap();
+    person
+        .post_json(&format!("{path}/close"), &json!({}))
+        .await
+        .unwrap();
+
+    // A fingerprint next to the password is the only one that this password goes to.
+    write_credentials(
+        &scratch,
+        json!([{
+            "targetId": TARGET, "user": "alice", "password": "test-password", "tlsFingerprint": first
+        }]),
+    );
+    let refused = agent.post_json("/sessions/open", &open).await.unwrap_err();
+    assert!(refused.contains("CERTIFICATE_MISMATCH"), "{refused}");
+    let refused = agent
+        .post_json("/sessions/open", &given(&second))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("INVALID_REQUEST"), "{refused}");
+    fs::write(&presented, &first).unwrap();
     agent.post_json("/sessions/open", &open).await.unwrap();
     server.abort();
 

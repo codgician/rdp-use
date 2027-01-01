@@ -11,8 +11,8 @@ use rdp_use_protocol::{
     dvc::{DvcRequest, DvcResponse},
     frame::rgba_len,
     ipc::{
-        AvdConnectAuth, DirectRdpAuth, InputDelivery, InterruptionReason, MAX_FRAME_BYTES,
-        WorkerErrorCode,
+        AvdConnectAuth, DirectRdpAuth, Fingerprint, InputDelivery, InterruptionReason,
+        MAX_FRAME_BYTES, WorkerErrorCode,
     },
 };
 
@@ -85,7 +85,7 @@ pub(crate) struct RgbaFrame {
 pub(crate) struct ConnectParams<'a> {
     pub target: &'a CanonicalTarget,
     pub prefs: &'a ConnectionPrefs,
-    pub tls_fingerprint: Option<&'a str>,
+    pub tls_fingerprint: Option<&'a Fingerprint>,
     pub direct_auth: Option<&'a DirectRdpAuth>,
     pub avd_auth: Option<&'a AvdConnectAuth>,
 }
@@ -179,7 +179,10 @@ impl TransportBackend for MockBackend {
                 )
             })?;
             let certificate = certificate.trim();
-            if params.tls_fingerprint != Some(certificate) {
+            if params
+                .tls_fingerprint
+                .is_none_or(|expected| !expected.vouched || expected.sha256 != certificate)
+            {
                 return Err(BackendError::untrusted_certificate(certificate.to_owned()));
             }
         }

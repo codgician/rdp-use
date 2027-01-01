@@ -57,6 +57,7 @@ typedef struct {
     uint32_t port, width, height;
     int reduced_effects;
     int clipboard;
+    int pin_vouched;
 } ConnectOptions;
 
 typedef struct {
@@ -711,7 +712,8 @@ static DWORD verify_certificate_ex(freerdp *instance, const char *host, UINT16 p
         /* @compass person-confirms-server-certificate */
         const char *pin = shim->handshake->pin;
         char *observed = freerdp_certificate_get_fingerprint_by_hash(cert, "sha256");
-        accepted = pin ? fingerprint_matches(pin, observed) : system_trusts(cert, host);
+        accepted = (!pin || fingerprint_matches(pin, observed)) &&
+                   ((pin && shim->handshake->pin_vouched) || system_trusts(cert, host));
         shim->direct_broker_verified = accepted != 0;
         if (!accepted && observed) {
             snprintf(shim->result->observed_sha256, sizeof(shim->result->observed_sha256), "%s", observed);

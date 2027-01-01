@@ -47,6 +47,7 @@ struct NativeOptions {
     height: u32,
     reduced_effects: c_int,
     clipboard: c_int,
+    pin_vouched: c_int,
 }
 #[repr(C)]
 struct NativeResult {
@@ -187,6 +188,7 @@ impl TransportBackend for FreeRdpBackend {
             height: prefs.height,
             reduced_effects: c_int::from(prefs.reduced_effects),
             clipboard: c_int::from(prefs.clipboard),
+            pin_vouched: 0,
         };
         let connection = match params.target.provider() {
             TargetProvider::DirectRdp => {
@@ -204,13 +206,18 @@ impl TransportBackend for FreeRdpBackend {
                 let username = c_text(&auth.username)?;
                 let password = c_text(&auth.password)?;
                 let domain = auth.domain.as_deref().map(c_text).transpose()?;
-                let pin = params.tls_fingerprint.map(c_text).transpose()?;
+                let pin = params
+                    .tls_fingerprint
+                    .map(|expected| c_text(&expected.sha256))
+                    .transpose()?;
                 options.host = host.as_ptr();
                 options.port = u32::from(port);
                 options.username = username.as_ptr();
                 options.password = password.as_ptr();
                 options.domain = optional_ptr(domain.as_ref());
                 options.pin = optional_ptr(pin.as_ref());
+                options.pin_vouched =
+                    c_int::from(params.tls_fingerprint.is_some_and(|pin| pin.vouched));
                 // SAFETY: Each non-null option points at a live C string until connect returns.
                 unsafe { Connection::open(&options, request_token) }?
             }

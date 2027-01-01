@@ -8,7 +8,7 @@ use ts_rs::TS;
 
 use crate::{CanonicalTarget, ConnectionPrefs, InputAction};
 
-pub const IPC_VERSION: u32 = 3;
+pub const IPC_VERSION: u32 = 4;
 /// Maximum decoded RGBA framebuffer size (sufficient for a 3840×2160 desktop).
 pub const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_IPC_REQUEST_BYTES: usize = 1024 * 1024;
@@ -20,6 +20,16 @@ pub const MAX_IPC_MESSAGE_BYTES: usize =
 #[serde(rename_all = "camelCase")]
 pub struct WorkerHandshake {
     pub version: u32,
+}
+
+/// The SHA-256 fingerprint that a server's certificate has to have.
+/// @compass person-confirms-server-certificate
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fingerprint {
+    pub sha256: String,
+    /// Whether the operator or a person named it. Otherwise an agent did, and the host
+    /// has to trust the certificate as well.
+    pub vouched: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, TS)]
@@ -75,7 +85,7 @@ pub enum WorkerRequest {
         target: CanonicalTarget,
         prefs: ConnectionPrefs,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        tls_fingerprint: Option<String>,
+        tls_fingerprint: Option<Fingerprint>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         direct_auth: Option<DirectRdpAuth>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

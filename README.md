@@ -53,7 +53,7 @@ To let an agent open a Direct RDP session, put its password in a JSON file that 
 
 The agent opens the session with `targetId` and `user` and never sees the password. If the desktop asks for another one after connecting, as the GNOME login screen does, add it to the entry under a name, such as `"secrets": { "login": "…" }`; the agent types it by that name. A daemon that is already running keeps the file it was started with.
 
-The first time a machine presents a self-signed certificate, confirm it in the viewer or with `rdp-use trust direct-rdp://host:3389`, then open the session again. An operator can also enter a password directly in the workbench for a manual connection.
+The first time a machine presents a self-signed certificate, confirm it in the viewer or with `rdp-use trust direct-rdp://host:3389`, then open the session again. If you know its SHA-256 fingerprint, you can add it to the entry as `tlsFingerprint` instead. An operator can also enter a password directly in the workbench for a manual connection.
 
 ### 3. Open the Live Workbench
 

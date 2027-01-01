@@ -253,7 +253,7 @@ impl Worker<'_> {
                             ConnectParams {
                                 target: &target,
                                 prefs: &prefs,
-                                tls_fingerprint: tls_fingerprint.as_deref(),
+                                tls_fingerprint: tls_fingerprint.as_ref(),
                                 direct_auth: direct_auth.as_ref(),
                                 avd_auth: avd_auth.as_ref(),
                             },

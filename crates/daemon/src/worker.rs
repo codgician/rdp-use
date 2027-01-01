@@ -15,7 +15,7 @@ use std::{
 use rdp_use_protocol::{
     CanonicalTarget, ConnectionPrefs, InputAction,
     ipc::{
-        AvdConnectAuth, DirectRdpAuth, IPC_VERSION, InputDelivery, InterruptionReason,
+        AvdConnectAuth, DirectRdpAuth, Fingerprint, IPC_VERSION, InputDelivery, InterruptionReason,
         MAX_IPC_MESSAGE_BYTES, MAX_IPC_REQUEST_BYTES, WorkerErrorCode, WorkerRequest,
         WorkerResponse, read_message, write_message,
     },
@@ -170,7 +170,7 @@ pub(crate) struct WorkerFrame {
 }
 
 pub(crate) struct ConnectAuth {
-    pub tls_fingerprint: Option<String>,
+    pub tls_fingerprint: Option<Fingerprint>,
     pub direct_auth: Option<DirectRdpAuth>,
     pub avd_auth: Option<AvdConnectAuth>,
 }

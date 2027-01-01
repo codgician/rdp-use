@@ -102,7 +102,11 @@ let
             refused = call("session_open", user="${user}", tlsFingerprint="0" * 64)
             assert refused.get("isError") and "CERTIFICATE_MISMATCH" in refused["content"][0]["text"], refused
             fingerprint = pathlib.Path("${state}/fingerprint").read_text().strip()
-            connected = call("session_open", user="${user}", width=800, height=600, tlsFingerprint=fingerprint)
+            refused = call("session_open", user="${user}", tlsFingerprint=fingerprint)
+            assert refused.get("isError") and "CERTIFICATE_UNCONFIRMED" in refused["content"][0]["text"], refused
+            pathlib.Path("${state}/credentials.json").write_text(
+                json.dumps([{**credentials, "tlsFingerprint": fingerprint}]))
+            connected = call("session_open", user="${user}", width=800, height=600)
             assert not connected.get("isError"), connected
             assert json.loads(connected["content"][0]["text"])["state"] == "connected"
 
