@@ -1,7 +1,7 @@
 name: Build & Test
 
-# A full run is billed as about 100 minutes of Linux, as macOS costs ten times as much and Windows nearly twice. No job
-# here reads text and records, so a change of nothing else starts none. compass.yml checks the records.
+# Runs are free because this repository is public. No job here reads text and records, so a change of nothing else
+# starts none. compass.yml checks the records.
 on:
   pull_request:
     paths-ignore: &text
